@@ -714,7 +714,7 @@ function LoadError({ message, onRetry, onSignOut }: { message: string; onRetry: 
 }
 
 function ConfigurationRequired() {
-  return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">V</div><div className="eyebrow">DEPLOYMENT SETUP</div><h1>Connect Venoria to Supabase</h1><p>The production build will not start in local-only mode. Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> in Vercel, apply the SQL migration, then redeploy.</p><p>Follow the deployment checklist in <b>README.md</b>. Never use the Supabase service-role key in the frontend.</p></div></div>;
+  return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">V</div><div className="eyebrow">DEPLOYMENT SETUP</div><h1>Connect Venoria to Supabase</h1><p>The production build will not start in local-only mode. Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in Vercel, apply the SQL migration, then redeploy.</p><p>Follow the deployment checklist in <b>README.md</b>. Never use the Supabase service-role key in the frontend.</p></div></div>;
 }
 
 export default App;

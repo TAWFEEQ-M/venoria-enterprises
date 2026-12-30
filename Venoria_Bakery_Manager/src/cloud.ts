@@ -7,7 +7,7 @@ export type RecordKind =
   | 'supplier' | 'purchase' | 'payment' | 'invoice' | 'custom_field' | 'settings';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
 export const cloudConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 export const cloudClient = cloudConfigured
   ? createClient(supabaseUrl!, supabaseAnonKey!, {
@@ -16,7 +16,7 @@ export const cloudClient = cloudConfigured
   : null;
 
 function requireCloud() {
-  if (!cloudClient) throw new Error('Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.');
+  if (!cloudClient) throw new Error('Supabase is not configured. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.');
   return cloudClient;
 }
 

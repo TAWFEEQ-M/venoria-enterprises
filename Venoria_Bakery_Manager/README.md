@@ -28,7 +28,7 @@ Copy `.env.example` to `.env.local` and set:
 
 ```dotenv
 VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
-VITE_SUPABASE_ANON_KEY=YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY
+VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_SUPABASE_PUBLISHABLE_KEY
 ```
 
 Do not put a Supabase **service-role/secret key** in `.env.local`, Vercel, or any frontend code. Vite embeds `VITE_` values in browser assets, so only the public anon/publishable key belongs there.
@@ -50,12 +50,12 @@ Check that the expected products, customers, orders and inventory are visible be
 
 1. Push this project to a Git repository and import that repository in [Vercel](https://vercel.com/).
 2. Set Vercel's **Root Directory** to `Venoria_Bakery_Manager`, then use **Framework Preset** Vite (or auto-detect), **Build Command** `npm run build`, and **Output Directory** `dist`.
-3. In Vercel **Project Settings → Environment Variables**, add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for Production (and Preview if required). Use the same public values as above; never add the service-role key.
+3. In Vercel **Project Settings → Environment Variables**, add `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` for Production (and Preview if required). Use the same public values as above; never add the service-role key.
 4. Deploy or redeploy after setting environment variables. `vercel.json` routes page URLs such as `/orders` and `/inventory` back to the app, and sets no-cache headers for the service worker.
 5. In Supabase **Authentication → URL Configuration**, set the production Vercel URL as the Site URL. Add the production URL and any intended preview URLs to the allowed redirect URLs.
 6. Open the production URL, sign in, and verify your migrated records. Test a new order and stock change, then sign in from a second device and confirm the changes appear. Cloud synchronization and production deployment are not considered verified until this live test passes.
 
-The production page deliberately shows a Supabase setup screen if its two public environment variables are absent. Environment variable changes require a new Vercel deployment.
+The production page deliberately shows a Supabase setup screen if its two public environment variables are absent. For older Supabase projects, `VITE_SUPABASE_ANON_KEY` is also accepted. Environment variable changes require a new Vercel deployment.
 
 ## 5. Open and install on Android
 
