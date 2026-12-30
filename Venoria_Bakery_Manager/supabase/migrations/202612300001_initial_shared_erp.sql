@@ -356,7 +356,6 @@ declare
   v_product_id text;
   v_qty numeric;
   v_stock numeric;
-  v_supplier text := nullif(trim(p_purchase ->> 'supplier'), '');
 begin
   select payload into v_order from public.business_records
   where business_id = v_business_id and kind = 'order' and record_id = p_order_id for update;
@@ -431,6 +430,7 @@ declare
   v_product jsonb;
   v_qty numeric := coalesce((p_purchase ->> 'quantity')::numeric, 0);
   v_stock numeric;
+  v_supplier text := nullif(trim(p_purchase ->> 'supplier'), '');
 begin
   if v_qty <= 0 then raise exception 'Purchase quantity must be greater than zero.'; end if;
   if exists (
