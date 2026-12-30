@@ -3,8 +3,20 @@ create extension if not exists pgcrypto;
 create table if not exists public.businesses (
   id uuid primary key default gen_random_uuid(),
   name text not null default 'Venoria Enterprises',
+  is_shared boolean not null default false,
   created_at timestamptz not null default now()
 );
+
+alter table public.businesses
+  add column if not exists is_shared boolean not null default false;
+
+create unique index if not exists businesses_single_shared_workspace_idx
+  on public.businesses (is_shared)
+  where is_shared;
+
+insert into public.businesses (name, is_shared)
+select 'Venoria Public Workspace', true
+where not exists (select 1 from public.businesses where is_shared);
 
 create table if not exists public.business_members (
   business_id uuid not null references public.businesses(id) on delete cascade,
@@ -64,8 +76,18 @@ as $$
 declare
   new_business_id uuid;
 begin
-  insert into public.businesses (name) values ('Venoria Enterprises')
-  returning id into new_business_id;
+  if new.is_anonymous then
+    select id into new_business_id
+    from public.businesses
+    where is_shared
+    limit 1;
+    if new_business_id is null then
+      raise exception 'The Venoria public workspace has not been initialized.';
+    end if;
+  else
+    insert into public.businesses (name) values ('Venoria Enterprises')
+    returning id into new_business_id;
+  end if;
 
   insert into public.business_members (business_id, user_id, role)
   values (new_business_id, new.id, 'admin');

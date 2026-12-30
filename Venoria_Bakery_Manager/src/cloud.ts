@@ -204,7 +204,7 @@ export async function mergeBackupLocally(backup: Record<string, unknown>) {
 }
 
 export async function migrateDeviceDataToCloud(backup: Record<string, unknown>): Promise<boolean> {
-  if (!cloudConfigured) throw new Error('Configure Supabase and sign in before migrating local data.');
+  if (!cloudConfigured) throw new Error('Configure Supabase before migrating local data.');
   const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -225,21 +225,22 @@ export async function subscribeToRecords(onChange: () => void) {
   return () => { void requireCloud().removeChannel(channel); };
 }
 
-export async function signIn(email: string, password: string) {
-  const { data, error } = await requireCloud().auth.signInWithPassword({ email, password });
+export async function getOrCreateAnonymousSession(): Promise<Session> {
+  const client = requireCloud();
+  const { data, error } = await client.auth.getSession();
   if (error) throw new Error(error.message);
-  return data.session;
-}
+  if (data.session?.user.is_anonymous) return data.session;
+  if (data.session) {
+    const { error: signOutError } = await client.auth.signOut();
+    if (signOutError) throw new Error(`Could not switch to the public workspace: ${signOutError.message}`);
+  }
 
-export async function signOut() {
-  const { error } = await requireCloud().auth.signOut();
-  if (error) throw new Error(error.message);
-}
-
-export async function getCurrentSession(): Promise<Session | null> {
-  const { data, error } = await requireCloud().auth.getSession();
-  if (error) throw new Error(error.message);
-  return data.session;
+  const { data: anonymous, error: anonymousError } = await client.auth.signInAnonymously();
+  if (anonymousError) {
+    throw new Error(`Could not connect to the public workspace: ${anonymousError.message}`);
+  }
+  if (!anonymous.session) throw new Error('Supabase did not create an anonymous session.');
+  return anonymous.session;
 }
 
 export function onSessionChanged(callback: (session: Session | null) => void) {

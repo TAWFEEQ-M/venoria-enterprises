@@ -32,3 +32,5 @@ button,.btn,.icon-btn{touch-action:manipulation}
   .row-actions{flex-wrap:wrap}
   .row-actions .btn{min-height:40px}
 }
+.public-access-warning{display:grid;gap:3px;margin:0 0 18px;padding:12px 14px;border:1px solid #e5c587;border-radius:9px;background:#fff7e7;color:#734d16;font-size:12px}
+.public-access-warning b{font-size:12px}

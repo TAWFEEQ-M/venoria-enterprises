@@ -1,16 +1,16 @@
-import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, ArrowDownToLine, Boxes, ChevronRight, CircleDollarSign,
   ClipboardList, LayoutDashboard, PackagePlus,
-  LogOut, Menu, Printer, ReceiptText, Settings, ShoppingCart, Users, Warehouse,
+  Menu, Printer, ReceiptText, Settings, ShoppingCart, Users, Warehouse,
   X,
 } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
 import { migrateLegacyData, readLegacyLocalStorage } from './db';
 import {
-  cloudConfigured, createBackup, createDeviceBackup, createInvoice, getCurrentSession,
+  cloudConfigured, createBackup, createDeviceBackup, createInvoice, getOrCreateAnonymousSession,
   importBackup, listRecords, mergeBackupLocally, migrateDeviceDataToCloud, onSessionChanged,
-  saveProduct, saveProfileAndFields, signIn, signOut, subscribeToRecords,
+  saveProduct, saveProfileAndFields, subscribeToRecords,
 } from './cloud';
 import { addPurchase, cancelOrder, deleteOrder, manualAdjustProduct, saveOrderWithStock } from './inventory';
 import type { Customer, CustomField, InventoryMovement, Invoice, Order, OrderItem, Product, Profile, Purchase } from './types';
@@ -85,14 +85,14 @@ function App() {
     }
 
     let alive = true;
-    void getCurrentSession().then(value => {
+    const unsubscribe = onSessionChanged(value => setSession(value));
+    void getOrCreateAnonymousSession().then(value => {
       if (alive) setSession(value);
     }).catch(error => {
-      if (alive) setNotice(error instanceof Error ? error.message : 'Authentication state could not be loaded.');
+      if (alive) setLoadError(error instanceof Error ? error.message : 'Public cloud access could not be initialized.');
     }).finally(() => {
       if (alive) setAuthReady(true);
     });
-    const unsubscribe = onSessionChanged(value => setSession(value));
     return () => {
       alive = false;
       unsubscribe();
@@ -205,13 +205,20 @@ function App() {
     return <ConfigurationRequired />;
   }
   if (loading) return <div className="loading"><div className="spinner" /><b>Opening Venoria workspace…</b></div>;
-  if (cloudConfigured && !session) {
-    return <LoginScreen onLogin={setSession} />;
-  }
   if (loadError) return <LoadError message={loadError} onRetry={() => {
     setLoading(true);
-    void refresh().catch(error => setLoadError(error instanceof Error ? error.message : 'Business records could not be loaded.')).finally(() => setLoading(false));
-  }} onSignOut={cloudConfigured ? () => { void signOut().catch(error => setNotice(error.message)); } : undefined} />;
+    setLoadError('');
+    void (async () => {
+      try {
+        if (cloudConfigured) setSession(await getOrCreateAnonymousSession());
+        await refresh();
+      } catch (error) {
+        setLoadError(error instanceof Error ? error.message : 'Business records could not be loaded.');
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }} />;
 
   return (
     <div className="app">
@@ -223,15 +230,16 @@ function App() {
             return <button key={item.key} className={page === item.key ? 'active' : ''} onClick={() => { navigate(item.key); setMobileNavOpen(false); }}><Icon size={18} /><span>{item.label}</span></button>;
           })}
         </nav>
-        <div className="sidebar-foot"><span>{cloudConfigured ? 'SHARED WORKSPACE' : 'LOCAL PREVIEW'}</span><small>{cloudConfigured ? 'Secured with Supabase authentication' : 'IndexedDB · data stays on this device'}</small></div>
+        <div className="sidebar-foot"><span>{cloudConfigured ? 'PUBLIC SHARED WORKSPACE' : 'LOCAL PREVIEW'}</span><small>{cloudConfigured ? 'Anyone can view and change shared records' : 'IndexedDB · data stays on this device'}</small></div>
       </aside>
       {mobileNavOpen && <button className="nav-scrim" aria-label="Close navigation menu" onClick={() => setMobileNavOpen(false)} />}
       <main>
         <header className="topbar">
           <div className="topbar-leading"><button className="mobile-menu-btn" aria-label="Open navigation menu" onClick={() => setMobileNavOpen(v => !v)}><Menu size={20}/></button><div className="crumb">Venoria Enterprises <ChevronRight size={12} /> <b>{nav.find(n => n.key === page)?.label}</b></div></div>
-          <div className="topbar-actions"><span className={`connection-pill ${cloudConfigured ? 'cloud' : 'local'}`}>{cloudConfigured ? 'Cloud sync' : 'Local preview'}</span><span>{new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span>{cloudConfigured ? <button className="icon-btn" aria-label="Sign out" onClick={() => void signOut().catch(error => setNotice(error.message))}><LogOut size={16}/></button> : null}<div className="avatar">V</div></div>
+          <div className="topbar-actions"><span className={`connection-pill ${cloudConfigured ? 'cloud' : 'local'}`}>{cloudConfigured ? 'Public cloud' : 'Local preview'}</span><span>{new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span><div className="avatar">V</div></div>
         </header>
         <div className="content">
+          {cloudConfigured && <div className="public-access-warning" role="note"><b>Public shared workspace</b><span>Anyone who can reach this app may view or change its business data. Do not store confidential information here.</span></div>}
           {page === 'dashboard' && <Dashboard orders={orders} products={products} openOrder={openNewOrder} navigate={navigate} />}
           {page === 'orders' && <OrdersPage orders={orders} openOrder={openEditOrder} onNew={openNewOrder} onCancel={(order) => confirm(() => cancelOrder(order), 'Order cancelled and stock reversed.')} onDelete={(order) => { if (window.confirm('Delete this order? Inventory will be reversed and movement history retained.')) confirm(() => deleteOrder(order), 'Order deleted; inventory history retained.'); }} />}
           {page === 'inventory' && <InventoryPage products={products} movements={movements} onAdd={openAddProduct} onEdit={openEditProduct} onAdjust={openAdjustProduct} />}
@@ -681,40 +689,12 @@ function OrderItemRow({ index, item, products, onChange, onSelect, onRemove }: {
   </div>;
 }
 
-function LoginScreen({ onLogin }: { onLogin: (session: Session | null) => void }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setError('');
-    setSubmitting(true);
-    try {
-      onLogin(await signIn(email.trim(), password));
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Sign in failed.');
-    } finally {
-      setSubmitting(false);
-    }
-  }
-  return <div className="auth-screen"><form className="auth-card" onSubmit={submit}>
-    <div className="brand-mark">V</div><div className="eyebrow">VENORIA ENTERPRISES</div><h1>Sign in to your business</h1>
-    <p className="muted">Use the admin account created in Supabase Authentication.</p>
-    <label className="form-field"><span>Email</span><input type="email" autoComplete="username" required value={email} onChange={e => setEmail(e.target.value)}/></label>
-    <label className="form-field"><span>Password</span><input type="password" autoComplete="current-password" required value={password} onChange={e => setPassword(e.target.value)}/></label>
-    {error && <div className="auth-error" role="alert">{error}</div>}
-    <button className="btn primary auth-submit" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</button>
-    <small>Account creation is managed by the business administrator. No service-role key is used in this app.</small>
-  </form></div>;
-}
-
-function LoadError({ message, onRetry, onSignOut }: { message: string; onRetry: () => void; onSignOut?: () => void }) {
-  return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">V</div><div className="eyebrow">DATA CONNECTION</div><h1>Business data unavailable</h1><p className="auth-error" role="alert">{message}</p><p className="muted">Cloud records were not replaced with empty data. Check your connection and try again. Offline edits are not queued.</p><button className="btn primary auth-submit" onClick={onRetry}>Retry connection</button>{onSignOut && <button className="btn" onClick={onSignOut}>Sign out</button>}</div></div>;
+function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">V</div><div className="eyebrow">DATA CONNECTION</div><h1>Business data unavailable</h1><p className="auth-error" role="alert">{message}</p><p className="muted">Enable anonymous sign-ins in Supabase and apply the public-workspace migration. Business records were not replaced with empty data.</p><button className="btn primary auth-submit" onClick={onRetry}>Retry connection</button></div></div>;
 }
 
 function ConfigurationRequired() {
-  return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">V</div><div className="eyebrow">DEPLOYMENT SETUP</div><h1>Connect Venoria to Supabase</h1><p>The production build will not start in local-only mode. Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in Vercel, apply the SQL migration, then redeploy.</p><p>Follow the deployment checklist in <b>README.md</b>. Never use the Supabase service-role key in the frontend.</p></div></div>;
+  return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">V</div><div className="eyebrow">DEPLOYMENT SETUP</div><h1>Connect Venoria to Supabase</h1><p>The production build will not start in local-only mode. Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in Vercel, enable anonymous sign-ins, apply the SQL migration, then redeploy.</p><p>Follow the deployment checklist in <b>README.md</b>. Never use the Supabase service-role key in the frontend.</p></div></div>;
 }
 
 export default App;
