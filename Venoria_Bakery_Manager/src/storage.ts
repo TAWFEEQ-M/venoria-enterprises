@@ -25,14 +25,37 @@ export async function listRecords<T>(kind: RecordKind): Promise<T[]> {
 export async function saveProduct(product: Product) {
   await db.transaction('rw', db.products, db.movements, async () => {
     const previous = await db.products.get(product.id);
+    const convertingCountToWeight = Boolean(previous
+      && !previous.unitWeightGrams
+      && product.unitWeightGrams
+      && previous.unit !== 'Grams'
+      && previous.unit !== 'Kilograms');
+    if (previous && convertingCountToWeight) {
+      await db.movements.where('productId').equals(product.id).modify(movement => {
+        movement.unit ||= previous.unit;
+      });
+    }
     if (!previous && product.stock > 0) {
       await db.movements.add({
         id: `MOV-${Date.now()}`, date: new Date().toISOString(), productId: product.id,
         productName: product.name, type: 'Opening Stock', quantityAdded: product.stock,
-        quantityDeducted: 0, previousStock: 0, newStock: product.stock, remarks: 'Opening or initial product stock',
+        quantityDeducted: 0, unit: product.unit, previousStock: 0, newStock: product.stock, remarks: 'Opening or initial product stock',
+      });
+    } else if (previous && convertingCountToWeight && previous.stock > 0) {
+      await db.movements.add({
+        id: `MOV-${Date.now()}`, date: new Date().toISOString(), productId: product.id,
+        productName: product.name, type: 'Manual Adjustment', quantityAdded: product.stock,
+        quantityDeducted: 0, unit: 'Grams', previousStock: 0, newStock: product.stock,
+        remarks: `Converted ${previous.stock} ${previous.unit} to ${product.stock} Grams using ${product.unitWeightGrams} g per ${product.saleUnit || previous.unit}.`,
       });
     }
-    await db.products.put(previous ? { ...product, stock: previous.stock } : product);
+    await db.products.put(previous
+      ? {
+        ...product,
+        stock: convertingCountToWeight ? product.stock : previous.stock,
+        minStock: convertingCountToWeight ? product.minStock : previous.minStock,
+      }
+      : product);
   });
 }
 

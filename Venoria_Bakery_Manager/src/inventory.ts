@@ -1,4 +1,5 @@
 import { db } from './db';
+import { getSaleUnit, orderQuantityToStock } from './productUnits';
 import type { Order, Product, Purchase } from './types';
 
 const now = () => new Date().toISOString();
@@ -13,7 +14,8 @@ export async function saveOrderWithStock(order: Order) {
         const product = await db.products.get(item.productId);
         if (!product) continue;
         const previous = product.stock;
-        const restored = previous + item.quantity;
+        const restoredQuantity = item.stockQuantity ?? orderQuantityToStock(product, item.quantity, item.unit);
+        const restored = previous + restoredQuantity;
         await db.products.update(product.id, { stock: restored });
         await db.movements.add({
           id: generateId('MOV'),
@@ -21,8 +23,9 @@ export async function saveOrderWithStock(order: Order) {
           productId: product.id,
           productName: product.name,
           type: 'Order Cancellation / Stock Reversal',
-          quantityAdded: item.quantity,
+          quantityAdded: restoredQuantity,
           quantityDeducted: 0,
+          unit: product.unit,
           previousStock: previous,
           newStock: restored,
           relatedOrderId: old.id,
@@ -31,23 +34,40 @@ export async function saveOrderWithStock(order: Order) {
       }
     }
 
+    const items = await Promise.all(order.items.map(async item => {
+      if (!item.productId) return { ...item, stockQuantity: 0, stockUnit: '' };
+      const product = await db.products.get(item.productId);
+      if (!product) {
+        if (order.cancelled) return item;
+        throw new Error(`Product "${item.productName}" no longer exists.`);
+      }
+      const stockQuantity = orderQuantityToStock(product, item.quantity, item.unit);
+      return { ...item, stockQuantity, stockUnit: product.unit };
+    }));
+
     if (!order.cancelled) {
-      for (const item of order.items) {
+      const requestedByProduct = new Map<string, number>();
+      for (const item of items) {
         if (!item.productId) continue;
         const product = await db.products.get(item.productId);
         if (!product) throw new Error(`Product "${item.productName}" no longer exists.`);
-        if (item.quantity < 0) throw new Error('Quantity cannot be negative.');
+        if (item.quantity <= 0) throw new Error('Quantity must be greater than zero.');
         if (product.status !== 'Active') throw new Error(`${product.name} is inactive.`);
-        if (product.stock < item.quantity) {
+        requestedByProduct.set(item.productId, (requestedByProduct.get(item.productId) || 0) + (item.stockQuantity || 0));
+      }
+      for (const [productId, requested] of requestedByProduct) {
+        const product = await db.products.get(productId);
+        if (!product) throw new Error('A selected product no longer exists.');
+        if (product.stock < requested) {
           throw new Error(`Insufficient stock for ${product.name}. Available: ${product.stock} ${product.unit}.`);
         }
       }
-      for (const item of order.items) {
+      for (const item of items) {
         if (!item.productId) continue;
         const product = await db.products.get(item.productId);
         if (!product) continue;
         const previous = product.stock;
-        const updated = previous - item.quantity;
+        const updated = previous - (item.stockQuantity || 0);
         await db.products.update(product.id, { stock: updated });
         await db.movements.add({
           id: generateId('MOV'),
@@ -56,7 +76,8 @@ export async function saveOrderWithStock(order: Order) {
           productName: product.name,
           type: 'Order Sale / Stock Out',
           quantityAdded: 0,
-          quantityDeducted: item.quantity,
+          quantityDeducted: item.stockQuantity || 0,
+          unit: product.unit,
           previousStock: previous,
           newStock: updated,
           relatedOrderId: order.id,
@@ -65,7 +86,7 @@ export async function saveOrderWithStock(order: Order) {
       }
     }
 
-    await db.orders.put(order);
+    await db.orders.put({ ...order, items });
     if (order.customerId) {
       await db.customers.put({
         id: order.customerId,
@@ -91,7 +112,8 @@ export async function deleteOrder(order: Order) {
         const product = await db.products.get(item.productId);
         if (!product) continue;
         const previous = product.stock;
-        const restored = previous + item.quantity;
+        const restoredQuantity = item.stockQuantity ?? orderQuantityToStock(product, item.quantity, item.unit);
+        const restored = previous + restoredQuantity;
         await db.products.update(product.id, { stock: restored });
         await db.movements.add({
           id: generateId('MOV'),
@@ -99,8 +121,9 @@ export async function deleteOrder(order: Order) {
           productId: product.id,
           productName: product.name,
           type: 'Order Cancellation / Stock Reversal',
-          quantityAdded: item.quantity,
+          quantityAdded: restoredQuantity,
           quantityDeducted: 0,
+          unit: product.unit,
           previousStock: previous,
           newStock: restored,
           relatedOrderId: order.id,
@@ -117,18 +140,21 @@ export async function addPurchase(purchase: Purchase) {
     const product = await db.products.get(purchase.productId);
     if (!product) throw new Error('Selected product no longer exists.');
     if (purchase.quantity <= 0) throw new Error('Purchase quantity must be greater than zero.');
+    const unit = purchase.unit || getSaleUnit(product);
+    const stockQuantity = orderQuantityToStock(product, purchase.quantity, unit);
     const previous = product.stock;
-    const updated = previous + purchase.quantity;
+    const updated = previous + stockQuantity;
     await db.products.update(product.id, { stock: updated });
-    await db.purchases.add(purchase);
+    await db.purchases.add({ ...purchase, unit, stockQuantity });
     await db.movements.add({
       id: generateId('MOV'),
       date: now(),
       productId: product.id,
       productName: product.name,
       type: 'Purchase / Stock In',
-      quantityAdded: purchase.quantity,
+      quantityAdded: stockQuantity,
       quantityDeducted: 0,
+      unit: product.unit,
       previousStock: previous,
       newStock: updated,
       relatedOrderId: undefined,
@@ -152,6 +178,7 @@ export async function manualAdjustProduct(product: Product, newStock: number, re
       type: 'Manual Adjustment',
       quantityAdded: Math.max(0, newStock - previous),
       quantityDeducted: Math.max(0, previous - newStock),
+      unit: current.unit,
       previousStock: previous,
       newStock,
       remarks,

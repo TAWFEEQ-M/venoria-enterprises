@@ -10,6 +10,10 @@ import {
   createBackup, createInvoice, listRecords, mergeBackupLocally, saveProduct, saveProfileAndFields,
 } from './storage';
 import {
+  formatSellingPrice, formatStockQuantity, getOrderUnitPrice, getOrderUnits, getSaleUnit,
+  getStockSellingValue, orderQuantityToStock, stockQuantityInOrderUnit,
+} from './productUnits';
+import {
   connectDeviceBackupFile, disconnectDeviceBackupFile, flushDeviceBackup, getDeviceBackupStatus,
   initializeDeviceBackup, pickDeviceBackupFile, requestDeviceBackupPermission,
   runWithDeviceBackupPaused, subscribeDeviceBackup,
@@ -250,38 +254,133 @@ function Dashboard({ orders, products, openOrder, navigate }: { orders: Order[];
   </>;
 }
 
+type ProductDraft = Omit<Product, 'unit' | 'stock' | 'minStock' | 'saleUnit' | 'unitWeightGrams' | 'sellingPriceBasis'> & {
+  saleUnit: Product['unit'];
+  unitWeightGrams: number;
+  sellingPriceBasis: NonNullable<Product['sellingPriceBasis']>;
+  stockCount: number;
+  minStockCount: number;
+};
+
+function createProductDraft(product?: Product): ProductDraft {
+  const weight = product?.unitWeightGrams || 0;
+  return {
+    id: product?.id || id('PROD'),
+    name: product?.name || '',
+    category: product?.category || 'Cakes',
+    description: product?.description || '',
+    sku: product?.sku || '',
+    saleUnit: product?.saleUnit || product?.unit || 'Pieces',
+    unitWeightGrams: weight,
+    sellingPriceBasis: product?.sellingPriceBasis || 'sale_unit',
+    sellingPrice: product?.sellingPrice || 0,
+    purchaseCost: product?.purchaseCost || 0,
+    stockCount: weight > 0 ? (product?.stock || 0) / weight : product?.stock || 0,
+    minStockCount: weight > 0 ? (product?.minStock || 0) / weight : product?.minStock ?? 5,
+    supplier: product?.supplier || '',
+    status: product?.status || 'Active',
+  };
+}
+
 function ProductModal({ product, onClose, onSaved }: { product?: Product; onClose: () => void; onSaved: (p: Product) => Promise<void> }) {
-  const [form, setForm] = useState<Product>(product || {
-    id: id('PROD'), name: '', category: 'Cakes', description: '', sku: '', unit: 'Pieces',
-    sellingPrice: 0, purchaseCost: 0, stock: 0, minStock: 5, supplier: '', status: 'Active',
-  });
-  const set = (key: keyof Product, value: string | number) => setForm(v => ({ ...v, [key]: value }));
+  const [form, setForm] = useState<ProductDraft>(() => createProductDraft(product));
+  const isMassUnit = form.saleUnit === 'Grams' || form.saleUnit === 'Kilograms';
+  const canWeighPerSaleUnit = ['Pieces', 'Boxes', 'Packets', 'Dozens'].includes(form.saleUnit);
+  const hasPackageWeight = canWeighPerSaleUnit && form.unitWeightGrams > 0;
+  const canPriceByGram = isMassUnit || hasPackageWeight;
+  const unitConfigurationLocked = Boolean(product && (product.stock > 0 || product.unitWeightGrams));
+  const weightLocked = Boolean(product?.unitWeightGrams);
+  const stockUnit = hasPackageWeight ? 'Grams' : form.saleUnit;
+  const stock = hasPackageWeight ? form.stockCount * form.unitWeightGrams : form.stockCount;
+  const minStock = hasPackageWeight ? form.minStockCount * form.unitWeightGrams : form.minStockCount;
+  const previewProduct: Product = {
+    id: form.id,
+    name: form.name,
+    category: form.category,
+    description: form.description,
+    sku: form.sku,
+    unit: stockUnit,
+    saleUnit: form.saleUnit,
+    unitWeightGrams: hasPackageWeight ? form.unitWeightGrams : undefined,
+    sellingPriceBasis: canPriceByGram ? form.sellingPriceBasis : 'sale_unit',
+    sellingPrice: form.sellingPrice,
+    purchaseCost: form.purchaseCost,
+    stock,
+    minStock,
+    supplier: form.supplier,
+    status: form.status,
+  };
+
+  function set<K extends keyof ProductDraft>(key: K, value: ProductDraft[K]) {
+    setForm(current => ({ ...current, [key]: value }));
+  }
+
+  function changeSaleUnit(nextUnit: Product['unit']) {
+    setForm(current => {
+      const currentIsMass = current.saleUnit === 'Grams' || current.saleUnit === 'Kilograms';
+      const nextIsMass = nextUnit === 'Grams' || nextUnit === 'Kilograms';
+      let count = current.stockCount;
+      let minimum = current.minStockCount;
+      const toGrams = (quantity: number) => current.unitWeightGrams > 0 && !currentIsMass
+        ? quantity * current.unitWeightGrams
+        : current.saleUnit === 'Kilograms'
+          ? quantity * 1000
+          : current.saleUnit === 'Grams'
+            ? quantity
+            : undefined;
+      const totalGrams = toGrams(current.stockCount);
+      const minimumGrams = toGrams(current.minStockCount);
+      if (totalGrams !== undefined) {
+        count = nextUnit === 'Kilograms' ? totalGrams / 1000
+          : nextUnit === 'Grams' ? totalGrams
+            : current.unitWeightGrams > 0 ? totalGrams / current.unitWeightGrams
+              : count;
+      }
+      if (minimumGrams !== undefined) {
+        minimum = nextUnit === 'Kilograms' ? minimumGrams / 1000
+          : nextUnit === 'Grams' ? minimumGrams
+            : current.unitWeightGrams > 0 ? minimumGrams / current.unitWeightGrams
+              : minimum;
+      }
+      return {
+        ...current,
+        saleUnit: nextUnit,
+        stockCount: count,
+        minStockCount: minimum,
+        sellingPriceBasis: !nextIsMass && current.unitWeightGrams <= 0 ? 'sale_unit' : current.sellingPriceBasis,
+      };
+    });
+  }
+
   return <>
     <ModalHead title={product ? 'Edit product' : 'Add product'} onClose={onClose} />
     <div className="form-grid">
       <label className="form-field"><span>Product name *</span><input value={form.name} onChange={e => set('name', e.target.value)} required /></label>
       <label className="form-field"><span>Category *</span><input value={form.category} list="categories" onChange={e => set('category', e.target.value)} required /><datalist id="categories"><option>Cakes</option><option>Pastries</option><option>Cookies</option><option>Breads</option><option>Chocolates</option><option>Cupcakes</option><option>Snacks</option><option>Custom Orders</option></datalist></label>
       <label className="form-field"><span>SKU / product code</span><input value={form.sku} onChange={e => set('sku', e.target.value)} /></label>
-      <label className="form-field"><span>Unit</span><select value={form.unit} onChange={e => set('unit', e.target.value)}>{['Pieces','Kilograms','Grams','Boxes','Packets','Litres','Dozens'].map(u => <option key={u}>{u}</option>)}</select></label>
-      <label className="form-field"><span>Selling price (₹)</span><input type="number" min="0" step="0.01" value={form.sellingPrice} onChange={e => set('sellingPrice', Number(e.target.value))} /></label>
-      <label className="form-field"><span>Purchase cost (₹)</span><input type="number" min="0" step="0.01" value={form.purchaseCost} onChange={e => set('purchaseCost', Number(e.target.value))} /></label>
-      <label className="form-field"><span>Available stock</span><input type="number" min="0" step="0.001" value={form.stock} onChange={e => set('stock', Number(e.target.value))} disabled={!!product} /></label>
-      <label className="form-field"><span>Minimum stock alert</span><input type="number" min="0" step="0.001" value={form.minStock} onChange={e => set('minStock', Number(e.target.value))} /></label>
+      <label className="form-field"><span>Selling unit</span><select value={form.saleUnit} disabled={unitConfigurationLocked} onChange={e => changeSaleUnit(e.target.value as Product['unit'])}>{['Pieces','Kilograms','Grams','Boxes','Packets','Litres','Dozens'].map(u => <option key={u} disabled={form.unitWeightGrams > 0 && u === 'Litres'}>{u}</option>)}</select></label>
+      {canWeighPerSaleUnit && <label className="form-field"><span>Weight per piece / package (grams)</span><input type="number" min="0" step="0.001" value={form.unitWeightGrams || ''} onChange={e => set('unitWeightGrams', Math.max(0, Number(e.target.value)))} disabled={weightLocked} placeholder="Optional" /><small className="muted">{weightLocked ? 'Locked after setup so historical order stock conversions remain accurate.' : 'For example, one cookie packet weighs 150 g.'}</small></label>}
+      <label className="form-field"><span>Selling price basis</span><select value={canPriceByGram ? form.sellingPriceBasis : 'sale_unit'} onChange={e => set('sellingPriceBasis', e.target.value as ProductDraft['sellingPriceBasis'])}><option value="sale_unit">Per {form.saleUnit}</option>{canPriceByGram && <option value="gram">Per gram</option>}</select></label>
+      <label className="form-field"><span>Selling price (₹ / {canPriceByGram && form.sellingPriceBasis === 'gram' ? 'gram' : form.saleUnit})</span><input type="number" min="0" step="0.001" value={form.sellingPrice} onChange={e => set('sellingPrice', Number(e.target.value))} /></label>
+      <label className="form-field"><span>Opening stock ({form.saleUnit})</span><input type="number" min="0" step="0.001" value={form.stockCount} onChange={e => set('stockCount', Number(e.target.value))} disabled={!!product} /></label>
+      <label className="form-field"><span>Low-stock alert ({hasPackageWeight ? form.saleUnit : stockUnit})</span><input type="number" min="0" step="0.001" value={form.minStockCount} onChange={e => set('minStockCount', Number(e.target.value))} /></label>
+      <div className="form-field full"><div className="total-strip"><span>Total inventory stock</span><b>{formatStockQuantity(previewProduct)}</b></div><div className="total-strip" style={{ marginTop: 8 }}><span>Estimated selling value of stock</span><b>{money(getStockSellingValue(previewProduct))}</b></div></div>
       <label className="form-field"><span>Supplier</span><input value={form.supplier} onChange={e => set('supplier', e.target.value)} /></label>
-      <label className="form-field"><span>Status</span><select value={form.status} onChange={e => set('status', e.target.value)}><option>Active</option><option>Inactive</option></select></label>
+      <label className="form-field"><span>Status</span><select value={form.status} onChange={e => set('status', e.target.value as ProductDraft['status'])}><option>Active</option><option>Inactive</option></select></label>
       <label className="form-field full"><span>Description</span><textarea value={form.description} onChange={e => set('description', e.target.value)} /></label>
     </div>
-    <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!form.name.trim()} onClick={() => onSaved({ ...form, name: form.name.trim(), category: form.category.trim() || 'Other Bakery Items' })}>Save product</button></div>
+    <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!form.name.trim()} onClick={() => onSaved({ ...previewProduct, name: form.name.trim(), category: form.category.trim() || 'Other Bakery Items' })}>Save product</button></div>
   </>;
 }
 
 function AdjustModal({ product, onClose, onSaved }: { product: Product; onClose: () => void; onSaved: (stock: number, remarks: string) => Promise<void> }) {
-  const [stock, setStock] = useState(product.stock);
+  const weighted = Boolean(product.unitWeightGrams && product.unitWeightGrams > 0);
+  const [stock, setStock] = useState(weighted ? product.stock / (product.unitWeightGrams || 1) : product.stock);
   const [remarks, setRemarks] = useState('');
   return <>
     <ModalHead title={`Adjust stock — ${product.name}`} onClose={onClose} />
-    <div className="form-grid"><label className="form-field"><span>New available stock</span><input type="number" min="0" step="0.001" value={stock} onChange={e => setStock(Number(e.target.value))} /></label><label className="form-field"><span>Current stock</span><input value={`${product.stock} ${product.unit}`} disabled /></label><label className="form-field full"><span>Reason / remarks *</span><textarea value={remarks} onChange={e => setRemarks(e.target.value)} /></label></div>
-    <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!remarks.trim()} onClick={() => onSaved(stock, remarks)}>Save adjustment</button></div>
+    <div className="form-grid"><label className="form-field"><span>New available stock ({weighted ? getSaleUnit(product) : product.unit})</span><input type="number" min="0" step="0.001" value={stock} onChange={e => setStock(Number(e.target.value))} /></label><label className="form-field"><span>Current stock</span><input value={formatStockQuantity(product)} disabled /></label><label className="form-field full"><span>Reason / remarks *</span><textarea value={remarks} onChange={e => setRemarks(e.target.value)} /></label></div>
+    <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!remarks.trim()} onClick={() => onSaved(weighted ? stock * (product.unitWeightGrams || 1) : stock, remarks)}>Save adjustment</button></div>
   </>;
 }
 
@@ -316,17 +415,17 @@ function InventoryPage({ products, movements, onAdd, onEdit, onAdjust }: { produ
   const [filter, setFilter] = useState<'all' | 'low' | 'out'>('all');
   const categories = [...new Set(products.map(p => p.category).filter(Boolean))];
   const list = products.filter(p => `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(query.toLowerCase()) && (!category || p.category === category) && (filter === 'all' || (filter === 'low' && p.stock <= p.minStock && p.stock > 0) || (filter === 'out' && p.stock <= 0)));
-  const valuation = products.reduce((sum, p) => sum + p.stock * p.purchaseCost, 0);
+  const valuation = products.reduce((sum, product) => sum + getStockSellingValue(product), 0);
   return <>
     <div className="page-head"><div><div className="eyebrow">Inventory</div><h1>Products & Stock</h1><p className="sub">Manage products, categories and stock levels.</p></div><button className="btn primary" onClick={onAdd}>＋ Add product</button></div>
     <div className="stats">
-      <Stat label="Inventory value" value={money(valuation)} icon={<Boxes />} />
+      <Stat label="Stock selling value" value={money(valuation)} icon={<Boxes />} />
       <Stat label="Active products" value={String(products.filter(p => p.status === 'Active').length)} icon={<Warehouse />} />
       <Stat label="Low stock" value={String(products.filter(p => p.stock <= p.minStock && p.stock > 0).length)} icon={<ClipboardList />} />
       <Stat label="Out of stock" value={String(products.filter(p => p.stock <= 0).length)} icon={<Archive />} />
     </div>
     <div className="panel"><div className="panel-head"><h2>Product catalogue</h2><div className="toolbar"><input className="field search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search name or SKU…" /><select className="field" value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}</select><select className="field" value={filter} onChange={e => setFilter(e.target.value as typeof filter)}><option value="all">All stock</option><option value="low">Low stock</option><option value="out">Out of stock</option></select></div></div>
-      {list.length ? <div className="table-wrap"><table><thead><tr><th>Product</th><th>Category</th><th>SKU</th><th>Price</th><th>Cost</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>{list.map(p => <tr key={p.id}><td><b>{p.name}</b><br/><span className="muted">{p.description}</span></td><td>{p.category}</td><td>{p.sku || '—'}</td><td>{money(p.sellingPrice)} / {p.unit}</td><td>{money(p.purchaseCost)}</td><td><b className={p.stock <= 0 ? 'danger-text' : p.stock <= p.minStock ? 'warning-text' : ''}>{p.stock} {p.unit}</b></td><td><span className={`pill ${p.status === 'Active' ? 'paid' : 'pending'}`}>{p.status}</span></td><td><div className="row-actions"><button className="btn small" onClick={() => onEdit(p)}>Edit</button><button className="btn small" onClick={() => onAdjust(p)}>Adjust</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No products found</b>Add a product or change the filters.</div>}
+      {list.length ? <div className="table-wrap"><table><thead><tr><th>Product</th><th>Category</th><th>SKU</th><th>Selling price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>{list.map(p => <tr key={p.id}><td><b>{p.name}</b><br/><span className="muted">{p.description}</span></td><td>{p.category}</td><td>{p.sku || '—'}</td><td>{formatSellingPrice(p, money)}</td><td><b className={p.stock <= 0 ? 'danger-text' : p.stock <= p.minStock ? 'warning-text' : ''}>{formatStockQuantity(p)}</b></td><td><span className={`pill ${p.status === 'Active' ? 'paid' : 'pending'}`}>{p.status}</span></td><td><div className="row-actions"><button className="btn small" onClick={() => onEdit(p)}>Edit</button><button className="btn small" onClick={() => onAdjust(p)}>Adjust</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No products found</b>Add a product or change the filters.</div>}
     </div>
   </>;
 }
@@ -334,24 +433,26 @@ function InventoryPage({ products, movements, onAdd, onEdit, onAdjust }: { produ
 function PurchasesPage({ purchases, products, onAdd }: { purchases: Purchase[]; products: Product[]; onAdd: () => void }) {
   return <>
     <div className="page-head"><div><div className="eyebrow">Stock in</div><h1>Stock Purchases</h1><p className="sub">Record supplier purchases and restock inventory.</p></div><button className="btn primary" onClick={onAdd}>＋ Record purchase</button></div>
-    <div className="panel"><div className="panel-head"><h2>Purchase history</h2></div>{purchases.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Supplier</th><th>Product</th><th>Quantity</th><th>Unit cost</th><th>Total</th><th>Reference</th></tr></thead><tbody>{[...purchases].sort((a,b) => b.date.localeCompare(a.date)).map(p => <tr key={p.id}><td>{p.date}</td><td>{p.supplier || '—'}</td><td><b>{p.productName}</b></td><td>{p.quantity}</td><td>{money(p.unitCost)}</td><td><b>{money(p.total)}</b></td><td>{p.reference || '—'}</td></tr>)}</tbody></table></div> : <div className="empty"><b>No stock purchases</b>Record the first purchase to add inventory.</div>}</div>
+    <div className="panel"><div className="panel-head"><h2>Purchase history</h2></div>{purchases.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Supplier</th><th>Product</th><th>Quantity</th><th>Unit cost</th><th>Total</th><th>Reference</th></tr></thead><tbody>{[...purchases].sort((a,b) => b.date.localeCompare(a.date)).map(p => { const product = products.find(candidate => candidate.id === p.productId); const unit = p.unit || (product ? getSaleUnit(product) : 'Units'); return <tr key={p.id}><td>{p.date}</td><td>{p.supplier || '—'}</td><td><b>{p.productName}</b></td><td>{p.quantity} {unit}</td><td>{money(p.unitCost)} / {unit}</td><td><b>{money(p.total)}</b></td><td>{p.reference || '—'}</td></tr>; })}</tbody></table></div> : <div className="empty"><b>No stock purchases</b>Record the first purchase to add inventory.</div>}</div>
   </>;
 }
 
 function PurchaseModal({ products, onClose, onSaved }: { products: Product[]; onClose: () => void; onSaved: (p: Purchase) => Promise<void> }) {
-  const [form, setForm] = useState({ date: today(), supplier: '', productId: '', quantity: 1, unitCost: 0, reference: '', remarks: '' });
+  const [form, setForm] = useState({ date: today(), supplier: '', productId: '', unit: 'Pieces', quantity: 1, unitCost: 0, reference: '', remarks: '' });
   const product = products.find(p => p.id === form.productId);
+  const purchaseUnits = product ? getOrderUnits(product) : ['Pieces'];
   return <>
     <ModalHead title="Record stock purchase" onClose={onClose} />
     <div className="form-grid">
       <label className="form-field"><span>Purchase date</span><input type="date" value={form.date} onChange={e => setForm(v => ({ ...v, date: e.target.value }))} /></label>
       <label className="form-field"><span>Supplier</span><input value={form.supplier} onChange={e => setForm(v => ({ ...v, supplier: e.target.value }))} /></label>
-      <label className="form-field"><span>Product *</span><select value={form.productId} onChange={e => setForm(v => ({ ...v, productId: e.target.value }))}><option value="">Choose product…</option>{products.filter(p => p.status === 'Active').map(p => <option value={p.id} key={p.id}>{p.name} ({p.stock} {p.unit})</option>)}</select></label>
-      <label className="form-field"><span>Quantity *</span><input type="number" min="0.001" step="0.001" value={form.quantity} onChange={e => setForm(v => ({ ...v, quantity: Number(e.target.value) }))} /></label>
-      <label className="form-field"><span>Unit cost (₹)</span><input type="number" min="0" step="0.01" value={form.unitCost} onChange={e => setForm(v => ({ ...v, unitCost: Number(e.target.value) }))} /></label>
+      <label className="form-field"><span>Product *</span><select value={form.productId} onChange={e => { const selected = products.find(p => p.id === e.target.value); setForm(v => ({ ...v, productId: e.target.value, unit: selected ? getSaleUnit(selected) : 'Pieces' })); }}><option value="">Choose product…</option>{products.filter(p => p.status === 'Active').map(p => <option value={p.id} key={p.id}>{p.name} ({formatStockQuantity(p)})</option>)}</select></label>
+      <label className="form-field"><span>Purchase unit</span><select value={form.unit} onChange={e => setForm(v => ({ ...v, unit: e.target.value }))}>{purchaseUnits.map(unit => <option key={unit}>{unit}</option>)}</select></label>
+      <label className="form-field"><span>Quantity ({form.unit}) *</span><input type="number" min="0.001" step="0.001" value={form.quantity} onChange={e => setForm(v => ({ ...v, quantity: Number(e.target.value) }))} /></label>
+      <label className="form-field"><span>Unit cost (₹ / {form.unit})</span><input type="number" min="0" step="0.01" value={form.unitCost} onChange={e => setForm(v => ({ ...v, unitCost: Number(e.target.value) }))} /></label>
       <label className="form-field"><span>Invoice / reference</span><input value={form.reference} onChange={e => setForm(v => ({ ...v, reference: e.target.value }))} /></label>
       <label className="form-field full"><span>Remarks</span><textarea value={form.remarks} onChange={e => setForm(v => ({ ...v, remarks: e.target.value }))} /></label>
-      <div className="form-field full"><div className="total-strip"><span>Total purchase amount</span><b>{money(form.quantity * form.unitCost)}</b></div></div>
+      <div className="form-field full"><div className="total-strip"><span>Total purchase amount</span><b>{money(form.quantity * form.unitCost)}</b></div>{product && <small className="muted">Added to inventory as {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(orderQuantityToStock(product, form.quantity, form.unit))} {product.unit}.</small>}</div>
     </div>
     <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!product || form.quantity <= 0} onClick={() => onSaved({ id: id('PUR'), ...form, productName: product?.name || '', total: form.quantity * form.unitCost })}>Save purchase</button></div>
   </>;
@@ -419,8 +520,8 @@ function ReportsPage({ orders, products, movements, customers, legacyAvailable, 
   }
   return <>
     <div className="page-head"><div><div className="eyebrow">Business intelligence</div><h1>Reports & Analytics</h1><p className="sub">Export records and review stock movements.</p></div></div>
-    <div className="panel"><div className="panel-head"><h2>Filtered reports</h2><div className="toolbar"><input className="field" type="date" value={from} onChange={e => setFrom(e.target.value)} /><input className="field" type="date" value={to} onChange={e => setTo(e.target.value)} /><button className="btn" onClick={() => void exportCSV().catch(error => window.alert(error instanceof Error ? error.message : 'CSV export failed.'))}>Download CSV</button><button className="btn primary" onClick={() => void exportExcel().catch(error => window.alert(error instanceof Error ? error.message : 'Excel export failed.'))}><ArrowDownToLine size={16}/>Download Excel</button><button className="btn" onClick={() => window.print()}>Print / PDF</button></div></div><div className="report-summary"><div><span>Filtered sales</span><b>{money(filtered.reduce((s,o) => s + o.total, 0))}</b></div><div><span>Orders</span><b>{filtered.length}</b></div><div><span>Pending balance</span><b>{money(filtered.reduce((s,o) => s + o.balance, 0))}</b></div><div><span>Inventory value</span><b>{money(products.reduce((s,p) => s + p.stock * p.purchaseCost, 0))}</b></div></div></div>
-    <div className="panel"><div className="panel-head"><h2>Stock movement history</h2></div>{movements.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Product</th><th>Type</th><th>Added</th><th>Deducted</th><th>Previous</th><th>New stock</th><th>Order</th></tr></thead><tbody>{[...movements].sort((a,b) => b.date.localeCompare(a.date)).slice(0,100).map(m => <tr key={m.id}><td>{new Date(m.date).toLocaleString('en-IN')}</td><td>{m.productName}</td><td>{m.type}</td><td>{m.quantityAdded || '—'}</td><td>{m.quantityDeducted || '—'}</td><td>{m.previousStock}</td><td><b>{m.newStock}</b></td><td>{m.relatedOrderId || '—'}</td></tr>)}</tbody></table></div> : <div className="empty"><b>No inventory movements</b>Purchases and orders will create traceable entries.</div>}</div>
+    <div className="panel"><div className="panel-head"><h2>Filtered reports</h2><div className="toolbar"><input className="field" type="date" value={from} onChange={e => setFrom(e.target.value)} /><input className="field" type="date" value={to} onChange={e => setTo(e.target.value)} /><button className="btn" onClick={() => void exportCSV().catch(error => window.alert(error instanceof Error ? error.message : 'CSV export failed.'))}>Download CSV</button><button className="btn primary" onClick={() => void exportExcel().catch(error => window.alert(error instanceof Error ? error.message : 'Excel export failed.'))}><ArrowDownToLine size={16}/>Download Excel</button><button className="btn" onClick={() => window.print()}>Print / PDF</button></div></div><div className="report-summary"><div><span>Filtered sales</span><b>{money(filtered.reduce((s,o) => s + o.total, 0))}</b></div><div><span>Orders</span><b>{filtered.length}</b></div><div><span>Pending balance</span><b>{money(filtered.reduce((s,o) => s + o.balance, 0))}</b></div><div><span>Stock selling value</span><b>{money(products.reduce((sum, product) => sum + getStockSellingValue(product), 0))}</b></div></div></div>
+    <div className="panel"><div className="panel-head"><h2>Stock movement history</h2></div>{movements.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Product</th><th>Type</th><th>Added</th><th>Deducted</th><th>Previous</th><th>New stock</th><th>Order</th></tr></thead><tbody>{[...movements].sort((a,b) => b.date.localeCompare(a.date)).slice(0,100).map(m => { const unit = m.unit || products.find(product => product.id === m.productId)?.unit || ''; return <tr key={m.id}><td>{new Date(m.date).toLocaleString('en-IN')}</td><td>{m.productName}</td><td>{m.type}</td><td>{m.quantityAdded ? `${m.quantityAdded} ${unit}` : '—'}</td><td>{m.quantityDeducted ? `${m.quantityDeducted} ${unit}` : '—'}</td><td>{m.previousStock} {unit}</td><td><b>{m.newStock} {unit}</b></td><td>{m.relatedOrderId || '—'}</td></tr>; })}</tbody></table></div> : <div className="empty"><b>No inventory movements</b>Purchases and orders will create traceable entries.</div>}</div>
     <DeviceBackupCard status={backupStatus} onConnect={onConnectBackup} onAllow={onAllowBackup} onDisconnect={onDisconnectBackup} />
     <div className="settings-grid"><div className="settings-card"><h3>JSON backup</h3><p>Download every business record stored on this device.</p><button className="btn primary" onClick={onBackup}>Download backup</button></div><div className="settings-card"><h3>Upload backup to this device</h3><p>Merge records by ID. Existing records on this device win if an ID already exists.</p><input className="field" type="file" accept=".json,application/json" onChange={e => { const file = e.currentTarget.files?.[0]; if (file) onRestore(file); e.currentTarget.value = ''; }}/></div></div>
     {legacyAvailable && <div className="settings-card migration-card"><h3>Older browser data found</h3><p>The original app used localStorage. This workflow exports a backup before adding those records to IndexedDB. It keeps the original localStorage entry and skips conflicting record IDs.</p><div className="toolbar"><button className="btn" onClick={onLegacyBackup}>Download old browser backup</button><button className="btn primary" onClick={onLegacyImport}>Back up and import old browser records</button></div></div>}
@@ -665,14 +766,48 @@ function OrderModal({ products, customers, fields, order, onClose, onSaved }: { 
     setForm(v => ({ ...v, items: v.items.map((item, i) => i === index ? { ...item, ...patch } : item) }));
   }
   function selectProduct(index: number, product: Product) {
-    updateItem(index, { productId: product.id, productName: product.name, unit: product.unit, unitPrice: product.sellingPrice, availableStock: product.stock });
+    const unit = getSaleUnit(product);
+    updateItem(index, {
+      productId: product.id,
+      productName: product.name,
+      unit,
+      unitPrice: getOrderUnitPrice(product, unit),
+      weight: product.unitWeightGrams ? `${product.unitWeightGrams} g` : '',
+      availableStock: stockQuantityInOrderUnit(product, product.stock, unit),
+    });
+  }
+  function selectOrderUnit(index: number, unit: Product['unit']) {
+    const item = form.items[index];
+    const product = products.find(candidate => candidate.id === item.productId);
+    if (!product) return;
+    updateItem(index, {
+      unit,
+      unitPrice: getOrderUnitPrice(product, unit),
+      availableStock: stockQuantityInOrderUnit(product, product.stock, unit),
+    });
   }
   async function save() {
     if (!form.customer.trim()) { alert('Enter a customer name.'); return; }
     if (!form.items.length || form.items.some(i => !i.productId || i.quantity <= 0)) { alert('Add at least one valid product and quantity.'); return; }
-    for (const item of form.items) {
-      const product = products.find(p => p.id === item.productId);
-      if (product && item.quantity > product.stock && !order) { alert(`Insufficient stock for ${product.name}. Available: ${product.stock} ${product.unit}.`); return; }
+    try {
+      if (!order) {
+        const requested = new Map<string, number>();
+        for (const item of form.items) {
+          const product = products.find(candidate => candidate.id === item.productId);
+          if (!product) continue;
+          requested.set(product.id, (requested.get(product.id) || 0) + orderQuantityToStock(product, item.quantity, item.unit));
+        }
+        for (const [productId, quantity] of requested) {
+          const product = products.find(candidate => candidate.id === productId);
+          if (product && product.stock < quantity) {
+            alert(`Insufficient stock for ${product.name}. Available: ${formatStockQuantity(product)}.`);
+            return;
+          }
+        }
+      }
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'The product quantity could not be validated.');
+      return;
     }
     await onSaved({ ...form, customer: form.customer.trim(), customerNotes: form.customerNotes, subtotal, total, balance, paymentStatus, custom });
   }
@@ -694,8 +829,8 @@ function OrderModal({ products, customers, fields, order, onClose, onSaved }: { 
         <label className="form-field"><span>Delivery status</span><select value={form.deliveryStatus} onChange={e => setForm(v => ({ ...v, deliveryStatus: e.target.value as Order['deliveryStatus'] }))}>{['Pending','Confirmed','In Preparation','Ready','Delivered','Cancelled'].map(s => <option key={s}>{s}</option>)}</select></label>
         <label className="form-field full"><span>Order remarks</span><textarea value={form.remarks} onChange={e => setForm(v => ({ ...v, remarks: e.target.value }))}/></label>
       </div></section>
-      <section><div className="section-head"><h3>Product items</h3><button className="btn small" onClick={() => setForm(v => ({ ...v, items: [...v.items, { ...blankItem }] }))}>＋ Add product</button></div>
-        <div className="order-items">{form.items.map((item, index) => <OrderItemRow key={index} index={index} item={item} products={products} onChange={(patch) => updateItem(index, patch)} onSelect={(p) => selectProduct(index, p)} onRemove={() => setForm(v => ({ ...v, items: v.items.filter((_,i) => i !== index) }))}/>)}</div>
+      <section><div className="section-head"><h3>Product items</h3><button className="btn small" onClick={() => setForm(v => ({ ...v, items: [...v.items, { ...blankItem }] }))}>＋ Add item</button></div>
+        <div className="order-items">{form.items.map((item, index) => <OrderItemRow key={index} index={index} item={item} products={products} onChange={(patch) => updateItem(index, patch)} onUnitChange={(unit) => selectOrderUnit(index, unit)} onSelect={(p) => selectProduct(index, p)} onRemove={() => setForm(v => ({ ...v, items: v.items.filter((_,i) => i !== index) }))}/>)}</div>
       </section>
       <section><h3>Payment information</h3><div className="form-grid">
         <label className="form-field"><span>Payment mode</span><select value={form.paymentMode} onChange={e => setForm(v => ({ ...v, paymentMode: e.target.value as Order['paymentMode'] }))}>{['Cash','UPI','Card','Bank Transfer','Other'].map(s => <option key={s}>{s}</option>)}</select></label>
@@ -709,7 +844,7 @@ function OrderModal({ products, customers, fields, order, onClose, onSaved }: { 
   </>;
 }
 
-function OrderItemRow({ index, item, products, onChange, onSelect, onRemove }: { index: number; item: OrderItem; products: Product[]; onChange: (p: Partial<OrderItem>) => void; onSelect: (p: Product) => void; onRemove: () => void }) {
+function OrderItemRow({ index, item, products, onChange, onUnitChange, onSelect, onRemove }: { index: number; item: OrderItem; products: Product[]; onChange: (p: Partial<OrderItem>) => void; onUnitChange: (unit: Product['unit']) => void; onSelect: (p: Product) => void; onRemove: () => void }) {
   const [query, setQuery] = useState(item.productName);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
@@ -722,14 +857,17 @@ function OrderItemRow({ index, item, products, onChange, onSelect, onRemove }: {
     if (e.key === 'Enter' && open && matches[active]) { e.preventDefault(); choose(matches[active]); }
     if (e.key === 'Escape') setOpen(false);
   }
+  const selectedProduct = products.find(product => product.id === item.productId);
+  const units = selectedProduct ? getOrderUnits(selectedProduct) : ['Pieces'];
   const lineTotal = item.quantity * item.unitPrice - item.discount;
+  const availableStock = selectedProduct && units.includes(item.unit as Product['unit'])
+    ? stockQuantityInOrderUnit(selectedProduct, selectedProduct.stock, item.unit)
+    : item.availableStock;
   return <div className="order-item">
-    <div className="autocomplete"><input value={query} placeholder="Search product…" onFocus={() => setOpen(true)} onChange={e => { setQuery(e.target.value); setOpen(true); setActive(0); onChange({ productId: '', productName: e.target.value }); }} onKeyDown={keyDown}/>{open && query && <div className="suggestions">{matches.length ? matches.map((p,i) => <button type="button" key={p.id} className={i === active ? 'active' : ''} onMouseDown={(e) => { e.preventDefault(); choose(p); }}><b>{p.name}</b><span>{p.category} · {money(p.sellingPrice)} · {p.stock} {p.unit}</span></button>) : <div className="no-match">No matching products</div>}</div>}</div>
+    <div className="autocomplete"><input value={query} placeholder="Select product…" onFocus={() => setOpen(true)} onChange={e => { setQuery(e.target.value); setOpen(true); setActive(0); onChange({ productId: '', productName: e.target.value }); }} onKeyDown={keyDown}/>{open && query && <div className="suggestions">{matches.length ? matches.map((p,i) => <button type="button" key={p.id} className={i === active ? 'active' : ''} onMouseDown={(e) => { e.preventDefault(); choose(p); }}><b>{p.name}</b><span>{p.category} · {formatSellingPrice(p, money)} · {formatStockQuantity(p)}</span></button>) : <div className="no-match">No matching products</div>}</div>}</div>
     <input type="number" min="0.001" step="0.001" value={item.quantity} onChange={e => onChange({ quantity: Math.max(0, Number(e.target.value)) })} title="Quantity"/>
-    <input value={item.unit} onChange={e => onChange({ unit: e.target.value })} title="Unit"/>
-    <input type="number" min="0" step="0.01" value={item.unitPrice} onChange={e => onChange({ unitPrice: Math.max(0, Number(e.target.value)) })} title="Unit price"/>
-    <input type="number" min="0" step="0.01" value={item.discount} onChange={e => onChange({ discount: Math.max(0, Number(e.target.value)) })} title="Discount"/>
-    <div className="line-stock"><b>{money(lineTotal)}</b><span className={item.availableStock <= 0 ? 'danger-text' : ''}>Stock: {item.availableStock}</span></div>
+    <select value={item.unit} onChange={e => onUnitChange(e.target.value as Product['unit'])} title="Order unit">{units.map(unit => <option key={unit}>{unit}</option>)}</select>
+    <div className="line-stock"><b>{money(lineTotal)}</b><span className={availableStock <= 0 ? 'danger-text' : ''}>Available: {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(availableStock)} {item.unit}</span><small>Rate: {money(item.unitPrice)} / {item.unit}</small></div>
     <button className="icon-btn danger" onClick={onRemove} aria-label="Remove item"><X size={16}/></button>
   </div>;
 }

@@ -11,8 +11,13 @@ export type Product = {
   category: string;
   description: string;
   sku: string;
+  /** Unit used by the inventory stock balance. Weighted packages store stock in grams. */
   unit: 'Pieces' | 'Kilograms' | 'Grams' | 'Boxes' | 'Packets' | 'Litres' | 'Dozens';
+  saleUnit?: Product['unit'];
+  unitWeightGrams?: number;
+  sellingPriceBasis?: 'sale_unit' | 'gram';
   sellingPrice: number;
+  /** Kept for legacy records; no longer entered or displayed on the product form. */
   purchaseCost: number;
   stock: number;
   minStock: number;
@@ -35,6 +40,8 @@ export type OrderItem = {
   quantity: number;
   unit: string;
   weight: string;
+  stockQuantity?: number;
+  stockUnit?: string;
   unitPrice: number;
   discount: number;
   availableStock: number;
@@ -73,6 +80,7 @@ export type InventoryMovement = {
   type: 'Opening Stock' | 'Purchase / Stock In' | 'Order Sale / Stock Out' | 'Order Cancellation / Stock Reversal' | 'Manual Adjustment' | 'Damaged / Wasted Stock';
   quantityAdded: number;
   quantityDeducted: number;
+  unit?: string;
   previousStock: number;
   newStock: number;
   relatedOrderId?: string;
@@ -86,6 +94,8 @@ export type Purchase = {
   productId: string;
   productName: string;
   quantity: number;
+  unit?: string;
+  stockQuantity?: number;
   unitCost: number;
   total: number;
   reference: string;
