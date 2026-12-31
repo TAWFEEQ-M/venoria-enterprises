@@ -1,15 +1,10 @@
 import { db } from './db';
-import {
-  adjustStockRemote, cancelOrderRemote, cloudConfigured, deleteOrderRemote,
-  recordPurchaseRemote, saveOrderRemote,
-} from './cloud';
 import type { Order, Product, Purchase } from './types';
 
 const now = () => new Date().toISOString();
 const generateId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
 
 export async function saveOrderWithStock(order: Order) {
-  if (cloudConfigured) return saveOrderRemote(order);
   return db.transaction('rw', db.orders, db.products, db.movements, db.customers, async () => {
     const old = await db.orders.get(order.id);
     if (old && !old.cancelled) {
@@ -85,12 +80,10 @@ export async function saveOrderWithStock(order: Order) {
 }
 
 export async function cancelOrder(order: Order) {
-  if (cloudConfigured) return cancelOrderRemote(order.id);
   await saveOrderWithStock({ ...order, cancelled: true, deliveryStatus: 'Cancelled' });
 }
 
 export async function deleteOrder(order: Order) {
-  if (cloudConfigured) return deleteOrderRemote(order.id);
   return db.transaction('rw', db.orders, db.products, db.movements, async () => {
     if (!order.cancelled) {
       for (const item of order.items) {
@@ -120,7 +113,6 @@ export async function deleteOrder(order: Order) {
 }
 
 export async function addPurchase(purchase: Purchase) {
-  if (cloudConfigured) return recordPurchaseRemote(purchase);
   return db.transaction('rw', db.products, db.purchases, db.movements, async () => {
     const product = await db.products.get(purchase.productId);
     if (!product) throw new Error('Selected product no longer exists.');
@@ -146,7 +138,6 @@ export async function addPurchase(purchase: Purchase) {
 }
 
 export async function manualAdjustProduct(product: Product, newStock: number, remarks: string) {
-  if (cloudConfigured) return adjustStockRemote(product.id, newStock, remarks);
   if (newStock < 0) throw new Error('Stock cannot be negative.');
   await db.transaction('rw', db.products, db.movements, async () => {
     const current = await db.products.get(product.id);

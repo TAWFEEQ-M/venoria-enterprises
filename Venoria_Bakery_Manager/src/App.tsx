@@ -5,13 +5,10 @@ import {
   Menu, Printer, ReceiptText, Settings, ShoppingCart, Users, Warehouse,
   X,
 } from 'lucide-react';
-import type { Session } from '@supabase/supabase-js';
 import { migrateLegacyData, readLegacyLocalStorage } from './db';
 import {
-  cloudConfigured, createBackup, createDeviceBackup, createInvoice, getOrCreateAnonymousSession,
-  importBackup, listRecords, mergeBackupLocally, migrateDeviceDataToCloud, onSessionChanged,
-  saveProduct, saveProfileAndFields, subscribeToRecords,
-} from './cloud';
+  createBackup, createInvoice, importBackup, listRecords, mergeBackupLocally, saveProduct, saveProfileAndFields,
+} from './storage';
 import { addPurchase, cancelOrder, deleteOrder, manualAdjustProduct, saveOrderWithStock } from './inventory';
 import type { Customer, CustomField, InventoryMovement, Invoice, Order, OrderItem, Product, Profile, Purchase } from './types';
 import { makeXlsx } from './xlsx';
@@ -39,8 +36,7 @@ function App() {
   const [profile, setProfile] = useState<Profile>({ id: 'profile', name: 'Venoria Enterprises', phone: '', address: '' });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [authReady, setAuthReady] = useState(false);
-  const [session, setSession] = useState<Session | null>(null);
+  const [storageReady, setStorageReady] = useState(false);
   const [legacyAvailable, setLegacyAvailable] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notice, setNotice] = useState('');
@@ -65,73 +61,33 @@ function App() {
   }
 
   useEffect(() => {
-    if (import.meta.env.PROD && !cloudConfigured) {
-      setAuthReady(true);
-      setLoading(false);
-      return;
-    }
-    if (!cloudConfigured) {
-      try {
-        setLegacyAvailable(Boolean(readLegacyLocalStorage()));
-      } catch (error) {
-        setNotice(error instanceof Error ? error.message : 'Legacy browser storage could not be read.');
-      }
-      void migrateLegacyData().catch(error => {
-        setNotice(error instanceof Error ? error.message : 'Local database could not be opened.');
-      }).finally(() => {
-        setAuthReady(true);
-      });
-      return;
-    }
-
     let alive = true;
-    const unsubscribe = onSessionChanged(value => setSession(value));
-    void getOrCreateAnonymousSession().then(value => {
-      if (alive) setSession(value);
+    try {
+      setLegacyAvailable(Boolean(readLegacyLocalStorage()));
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Legacy browser storage could not be read.');
+    }
+    void migrateLegacyData().then(() => {
+      if (alive) setStorageReady(true);
     }).catch(error => {
-      if (alive) setLoadError(error instanceof Error ? error.message : 'Public cloud access could not be initialized.');
-    }).finally(() => {
-      if (alive) setAuthReady(true);
+      if (!alive) return;
+      setLoadError(error instanceof Error ? error.message : 'Local database could not be opened.');
+      setLoading(false);
     });
     return () => {
       alive = false;
-      unsubscribe();
     };
   }, []);
 
   useEffect(() => {
-    if (!authReady) return;
-    if (cloudConfigured && !session) {
-      setLoading(false);
-      return;
-    }
+    if (!storageReady) return;
     setLoading(true);
     void refresh().catch(error => {
       const message = error instanceof Error ? error.message : 'Business records could not be loaded.';
       setLoadError(message);
       setNotice(message);
     }).finally(() => setLoading(false));
-  }, [authReady, session]);
-
-  useEffect(() => {
-    if (!cloudConfigured || !session) return;
-    let disposed = false;
-    let unsubscribe: (() => void) | undefined;
-    void subscribeToRecords(() => {
-      void refresh().catch(error => {
-        const message = error instanceof Error ? error.message : 'Cloud changes could not be synchronized.';
-        setLoadError(message);
-        setNotice(message);
-      });
-    }).then(stop => {
-      if (disposed) stop();
-      else unsubscribe = stop;
-    }).catch(error => setNotice(error instanceof Error ? error.message : 'Live synchronization could not start.'));
-    return () => {
-      disposed = true;
-      unsubscribe?.();
-    };
-  }, [session]);
+  }, [storageReady]);
 
   useEffect(() => {
     if (!notice) return;
@@ -201,23 +157,13 @@ function App() {
     if (await confirm(() => addPurchase(purchase), 'Stock purchase recorded.')) closeModal();
   }} />);
 
-  if (import.meta.env.PROD && !cloudConfigured) {
-    return <ConfigurationRequired />;
-  }
   if (loading) return <div className="loading"><div className="spinner" /><b>Opening Venoria workspace…</b></div>;
   if (loadError) return <LoadError message={loadError} onRetry={() => {
     setLoading(true);
     setLoadError('');
-    void (async () => {
-      try {
-        if (cloudConfigured) setSession(await getOrCreateAnonymousSession());
-        await refresh();
-      } catch (error) {
-        setLoadError(error instanceof Error ? error.message : 'Business records could not be loaded.');
-      } finally {
-        setLoading(false);
-      }
-    })();
+    void refresh().catch(error => {
+      setLoadError(error instanceof Error ? error.message : 'Local business records could not be loaded.');
+    }).finally(() => setLoading(false));
   }} />;
 
   return (
@@ -230,23 +176,22 @@ function App() {
             return <button key={item.key} className={page === item.key ? 'active' : ''} onClick={() => { navigate(item.key); setMobileNavOpen(false); }}><Icon size={18} /><span>{item.label}</span></button>;
           })}
         </nav>
-        <div className="sidebar-foot"><span>{cloudConfigured ? 'PUBLIC SHARED WORKSPACE' : 'LOCAL PREVIEW'}</span><small>{cloudConfigured ? 'Anyone can view and change shared records' : 'IndexedDB · data stays on this device'}</small></div>
+        <div className="sidebar-foot"><span>DEVICE-LOCAL DATA</span><small>IndexedDB · separate on each device; use backups to transfer</small></div>
       </aside>
       {mobileNavOpen && <button className="nav-scrim" aria-label="Close navigation menu" onClick={() => setMobileNavOpen(false)} />}
       <main>
         <header className="topbar">
           <div className="topbar-leading"><button className="mobile-menu-btn" aria-label="Open navigation menu" onClick={() => setMobileNavOpen(v => !v)}><Menu size={20}/></button><div className="crumb">Venoria Enterprises <ChevronRight size={12} /> <b>{nav.find(n => n.key === page)?.label}</b></div></div>
-          <div className="topbar-actions"><span className={`connection-pill ${cloudConfigured ? 'cloud' : 'local'}`}>{cloudConfigured ? 'Public cloud' : 'Local preview'}</span><span>{new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span><div className="avatar">V</div></div>
+          <div className="topbar-actions"><span className="connection-pill local">On this device</span><span>{new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}</span><div className="avatar">V</div></div>
         </header>
         <div className="content">
-          {cloudConfigured && <div className="public-access-warning" role="note"><b>Public shared workspace</b><span>Anyone who can reach this app may view or change its business data. Do not store confidential information here.</span></div>}
           {page === 'dashboard' && <Dashboard orders={orders} products={products} openOrder={openNewOrder} navigate={navigate} />}
           {page === 'orders' && <OrdersPage orders={orders} openOrder={openEditOrder} onNew={openNewOrder} onCancel={(order) => confirm(() => cancelOrder(order), 'Order cancelled and stock reversed.')} onDelete={(order) => { if (window.confirm('Delete this order? Inventory will be reversed and movement history retained.')) confirm(() => deleteOrder(order), 'Order deleted; inventory history retained.'); }} />}
           {page === 'inventory' && <InventoryPage products={products} movements={movements} onAdd={openAddProduct} onEdit={openEditProduct} onAdjust={openAdjustProduct} />}
           {page === 'purchases' && <PurchasesPage purchases={purchases} products={products} onAdd={openPurchase} />}
           {page === 'customers' && <CustomersPage customers={customers} orders={orders} />}
           {page === 'invoices' && <InvoicesPage orders={orders} invoices={invoices} profile={profile} onGenerate={async (order) => { const number = `INV-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`; await confirm(() => createInvoice({ id: id('INV'), number, orderId: order.id, date: today() }), 'Invoice generated.'); }} />}
-          {page === 'reports' && <ReportsPage orders={orders} products={products} movements={movements} customers={customers} cloudMode={cloudConfigured} legacyAvailable={legacyAvailable} onBackup={() => downloadBackup()} onDeviceBackup={() => downloadDeviceBackup()} onLegacyBackup={() => downloadLegacyBackup(setNotice)} onLegacyImport={() => importLegacyStorage(refresh, setNotice)} onRestore={(file) => restoreBackup(file, refresh, setNotice)} onMigrate={(file) => migrateToCloud(file, refresh, setNotice)} />}
+          {page === 'reports' && <ReportsPage orders={orders} products={products} movements={movements} customers={customers} legacyAvailable={legacyAvailable} onBackup={() => downloadBackup()} onLegacyBackup={() => downloadLegacyBackup(setNotice)} onLegacyImport={() => importLegacyStorage(refresh, setNotice)} onRestore={(file) => restoreBackup(file, refresh, setNotice)} />}
           {page === 'settings' && <SettingsPage profile={profile} fields={fields} onProfile={async (p) => { await confirm(() => saveProfileAndFields(p, fields), 'Business profile saved.'); }} onFields={async (f) => { await confirm(() => saveProfileAndFields(profile, f), 'Custom fields saved.'); }} />}
         </div>
       </main>
@@ -411,7 +356,7 @@ function InvoicesPage({ orders, invoices, profile, onGenerate }: { orders: Order
   </>;
 }
 
-function ReportsPage({ orders, products, movements, customers, cloudMode, legacyAvailable, onBackup, onDeviceBackup, onLegacyBackup, onLegacyImport, onRestore, onMigrate }: { orders: Order[]; products: Product[]; movements: InventoryMovement[]; customers: Customer[]; cloudMode: boolean; legacyAvailable: boolean; onBackup: () => void; onDeviceBackup: () => void; onLegacyBackup: () => void; onLegacyImport: () => void; onRestore: (file: File) => void; onMigrate: (file: File) => void }) {
+function ReportsPage({ orders, products, movements, customers, legacyAvailable, onBackup, onLegacyBackup, onLegacyImport, onRestore }: { orders: Order[]; products: Product[]; movements: InventoryMovement[]; customers: Customer[]; legacyAvailable: boolean; onBackup: () => void; onLegacyBackup: () => void; onLegacyImport: () => void; onRestore: (file: File) => void }) {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const filtered = orders.filter(o => (!from || o.date >= from) && (!to || o.date <= to));
@@ -441,9 +386,8 @@ function ReportsPage({ orders, products, movements, customers, cloudMode, legacy
     <div className="page-head"><div><div className="eyebrow">Business intelligence</div><h1>Reports & Analytics</h1><p className="sub">Export records and review stock movements.</p></div></div>
     <div className="panel"><div className="panel-head"><h2>Filtered reports</h2><div className="toolbar"><input className="field" type="date" value={from} onChange={e => setFrom(e.target.value)} /><input className="field" type="date" value={to} onChange={e => setTo(e.target.value)} /><button className="btn" onClick={() => void exportCSV().catch(error => window.alert(error instanceof Error ? error.message : 'CSV export failed.'))}>Download CSV</button><button className="btn primary" onClick={() => void exportExcel().catch(error => window.alert(error instanceof Error ? error.message : 'Excel export failed.'))}><ArrowDownToLine size={16}/>Download Excel</button><button className="btn" onClick={() => window.print()}>Print / PDF</button></div></div><div className="report-summary"><div><span>Filtered sales</span><b>{money(filtered.reduce((s,o) => s + o.total, 0))}</b></div><div><span>Orders</span><b>{filtered.length}</b></div><div><span>Pending balance</span><b>{money(filtered.reduce((s,o) => s + o.balance, 0))}</b></div><div><span>Inventory value</span><b>{money(products.reduce((s,p) => s + p.stock * p.purchaseCost, 0))}</b></div></div></div>
     <div className="panel"><div className="panel-head"><h2>Stock movement history</h2></div>{movements.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Product</th><th>Type</th><th>Added</th><th>Deducted</th><th>Previous</th><th>New stock</th><th>Order</th></tr></thead><tbody>{[...movements].sort((a,b) => b.date.localeCompare(a.date)).slice(0,100).map(m => <tr key={m.id}><td>{new Date(m.date).toLocaleString('en-IN')}</td><td>{m.productName}</td><td>{m.type}</td><td>{m.quantityAdded || '—'}</td><td>{m.quantityDeducted || '—'}</td><td>{m.previousStock}</td><td><b>{m.newStock}</b></td><td>{m.relatedOrderId || '—'}</td></tr>)}</tbody></table></div> : <div className="empty"><b>No inventory movements</b>Purchases and orders will create traceable entries.</div>}</div>
-    <div className="settings-grid"><div className="settings-card"><h3>JSON backup</h3><p>Download every business record for safe recovery.</p><button className="btn primary" onClick={onBackup}>Download backup</button></div><div className="settings-card"><h3>{cloudMode ? 'Import backup into shared cloud' : 'Restore backup'}</h3><p>{cloudMode ? 'Cloud import is insert-only and stops if cloud records already exist.' : 'Restore replaces local records only after explicit confirmation.'}</p><input className="field" type="file" accept=".json,application/json" onChange={e => e.target.files?.[0] && onRestore(e.target.files[0])}/></div></div>
-    {!cloudMode && legacyAvailable && <div className="settings-card migration-card"><h3>Older browser data found</h3><p>The original app used localStorage. This workflow exports a backup before adding those records to IndexedDB. It keeps the original localStorage entry and skips conflicting record IDs.</p><div className="toolbar"><button className="btn" onClick={onLegacyBackup}>Download old browser backup</button><button className="btn primary" onClick={onLegacyImport}>Back up and import old browser records</button></div></div>}
-    {cloudMode && <div className="settings-card migration-card"><h3>Move existing records to Supabase</h3><p>First export JSON from the old app/browser, then select that backup below. A second backup copy is downloaded before import. The source remains untouched, and import stops if the cloud business already has records.</p><div className="toolbar"><input className="field" type="file" accept=".json,application/json" id="migration-backup" /><button className="btn" onClick={() => { const file = (document.getElementById('migration-backup') as HTMLInputElement | null)?.files?.[0]; if (!file) { window.alert('Choose a Venoria JSON backup exported from the old app first.'); return; } onMigrate(file); }}>Back up and migrate selected file</button><button className="btn small" onClick={onDeviceBackup}>Export this device’s IndexedDB</button></div></div>}
+    <div className="settings-grid"><div className="settings-card"><h3>JSON backup</h3><p>Download every business record stored on this device.</p><button className="btn primary" onClick={onBackup}>Download backup</button></div><div className="settings-card"><h3>Restore backup</h3><p>Replace this device’s current records after confirmation.</p><input className="field" type="file" accept=".json,application/json" onChange={e => e.target.files?.[0] && onRestore(e.target.files[0])}/></div></div>
+    {legacyAvailable && <div className="settings-card migration-card"><h3>Older browser data found</h3><p>The original app used localStorage. This workflow exports a backup before adding those records to IndexedDB. It keeps the original localStorage entry and skips conflicting record IDs.</p><div className="toolbar"><button className="btn" onClick={onLegacyBackup}>Download old browser backup</button><button className="btn primary" onClick={onLegacyImport}>Back up and import old browser records</button></div></div>}
   </>;
 }
 
@@ -465,17 +409,6 @@ async function downloadBackup() {
   const backup = await createBackup();
   const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = `venoria-backup-${today()}.json`; a.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-async function downloadDeviceBackup() {
-  const backup = await createDeviceBackup();
-  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `venoria-device-backup-${today()}.json`;
-  anchor.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function downloadLegacyBackup(setNotice: (message: string) => void) {
@@ -519,27 +452,13 @@ async function importLegacyStorage(refresh: () => Promise<void>, setNotice: (mes
 async function restoreBackup(file: File, refresh: () => Promise<void>, setNotice: (m: string) => void) {
   try {
     const backup = normalizeBackup(JSON.parse(await file.text()));
-    const confirmation = cloudConfigured
-      ? 'Import only if the cloud business is empty? Existing cloud records will never be overwritten.'
-      : 'Replace all current Venoria ERP records with this backup? Download a backup first if needed.';
+    const confirmation = 'Replace all Venoria records stored in this browser with this backup? Download a backup first if needed.';
     if (!window.confirm(confirmation)) return;
     await importBackup(backup);
     await refresh();
-    setNotice(cloudConfigured ? 'Backup imported to shared cloud.' : 'Backup restored successfully.');
+    setNotice('Backup restored on this device.');
   } catch (error) {
     setNotice(error instanceof Error ? error.message : 'Backup could not be restored.');
-  }
-}
-
-async function migrateToCloud(file: File, refresh: () => Promise<void>, setNotice: (message: string) => void) {
-  try {
-    const backup = normalizeBackup(JSON.parse(await file.text()));
-    const migrated = await migrateDeviceDataToCloud(backup);
-    if (!migrated) return;
-    await refresh();
-    setNotice('Backup records were copied to Supabase. The source data remains unchanged.');
-  } catch (error) {
-    setNotice(error instanceof Error ? error.message : 'Device records could not be migrated.');
   }
 }
 
@@ -690,11 +609,7 @@ function OrderItemRow({ index, item, products, onChange, onSelect, onRemove }: {
 }
 
 function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">V</div><div className="eyebrow">DATA CONNECTION</div><h1>Business data unavailable</h1><p className="auth-error" role="alert">{message}</p><p className="muted">Enable anonymous sign-ins in Supabase and apply the public-workspace migration. Business records were not replaced with empty data.</p><button className="btn primary auth-submit" onClick={onRetry}>Retry connection</button></div></div>;
-}
-
-function ConfigurationRequired() {
-  return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">V</div><div className="eyebrow">DEPLOYMENT SETUP</div><h1>Connect Venoria to Supabase</h1><p>The production build will not start in local-only mode. Set <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> in Vercel, enable anonymous sign-ins, apply the SQL migration, then redeploy.</p><p>Follow the deployment checklist in <b>README.md</b>. Never use the Supabase service-role key in the frontend.</p></div></div>;
+  return <div className="auth-screen"><div className="auth-card"><div className="brand-mark">V</div><div className="eyebrow">DEVICE STORAGE</div><h1>Local data unavailable</h1><p className="auth-error" role="alert">{message}</p><p className="muted">Venoria stores records in this browser’s IndexedDB. Don’t clear this site’s storage; keep regular JSON backups.</p><button className="btn primary auth-submit" onClick={onRetry}>Retry loading</button></div></div>;
 }
 
 export default App;

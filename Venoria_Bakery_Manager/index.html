@@ -17,8 +17,8 @@
         try {
           const legacy = localStorage.getItem('venoria_bakery_v1');
           root.innerHTML = '<main style="max-width:640px;margin:10vh auto;padding:28px;font:16px/1.55 system-ui;background:#fff;border:1px solid #e7e9e8;border-radius:14px;color:#202b32"><div style="color:#a86f4c;font-weight:800;letter-spacing:.12em">VENORIA ENTERPRISES</div><h1>Export existing browser data</h1><p>This local-file page only exports the original bakery manager data. It does not edit or delete records.</p>' +
-            (legacy ? '<p>Legacy records were found in this browser. Download a backup before deploying the cloud version.</p><button id="legacy-export" style="padding:12px 16px;background:#a86f4c;color:white;border:0;border-radius:8px;font-weight:700">Download legacy JSON backup</button>' : '<p>No <code>venoria_bakery_v1</code> records were found for this file URL. Open the original app in the same browser profile and from its original location, then export from Reports &amp; Export.</p>') +
-            '<p style="color:#73808a;font-size:13px">After downloading, keep the file safe. Later, sign in to the deployed app and choose this file under Reports &amp; Analytics → Import backup.</p></main>';
+            (legacy ? '<p>Legacy records were found in this browser. Download a backup before switching to the new app.</p><button id="legacy-export" style="padding:12px 16px;background:#a86f4c;color:white;border:0;border-radius:8px;font-weight:700">Download legacy JSON backup</button>' : '<p>No <code>venoria_bakery_v1</code> records were found for this file URL. Open the original app in the same browser profile and from its original location, then export from Reports &amp; Export.</p>') +
+            '<p style="color:#73808a;font-size:13px">Keep the downloaded file safe. In the installed website, open Reports &amp; Analytics and choose it under Restore backup.</p></main>';
           const button = document.getElementById('legacy-export');
           if (button && legacy) button.addEventListener('click', () => {
             const blob = new Blob([legacy], { type: 'application/json' });
