@@ -17,9 +17,10 @@ Local browser storage and the connected file are not cloud synchronization. The 
 ## Product weights, stock and selling prices
 
 - For packaged products, choose a selling unit, enter the weight of one piece/package in grams, then enter the opening count. For example, 150 g per cookie × 10 cookies is stored as 1,500 g of stock.
-- Enter the selling price either per piece/package or per gram. The form previews the total stock and its estimated selling value; product purchase cost is not required.
+- Enter the selling price either per piece/package or per gram. The form previews the total stock and its estimated selling value. Purchase costs are not collected or displayed.
 - Order items can use pieces/packages or grams for weighted products. Venoria converts the order quantity to inventory grams and converts the configured price basis so stock deductions and order totals use the selected unit.
 - The “Add item” button keeps multiple products in one order. Changing an existing weighted product's unit weight is locked to protect historical stock conversions.
+- Reports & Analytics can clear stock movement history for this browser. This leaves stock quantities and other business records unchanged; download a backup first if the movement history may be needed later.
 
 ## Development
 

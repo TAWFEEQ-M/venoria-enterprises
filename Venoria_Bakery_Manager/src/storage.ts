@@ -71,6 +71,12 @@ export async function createInvoice(invoice: Invoice) {
   await db.invoices.add(invoice);
 }
 
+export async function clearInventoryMovementHistory() {
+  await db.transaction('rw', db.movements, async () => {
+    await db.movements.clear();
+  });
+}
+
 export async function createBackup(): Promise<Record<string, unknown>> {
   const [products, customers, orders, movements, purchases, invoices, customFields, settings] = await Promise.all([
     db.products.toArray(), db.customers.toArray(), db.orders.toArray(), db.movements.toArray(),

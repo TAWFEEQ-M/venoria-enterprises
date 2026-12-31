@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { migrateLegacyData, readLegacyLocalStorage } from './db';
 import {
-  createBackup, createInvoice, listRecords, mergeBackupLocally, saveProduct, saveProfileAndFields,
+  clearInventoryMovementHistory, createBackup, createInvoice, listRecords, mergeBackupLocally, saveProduct, saveProfileAndFields,
 } from './storage';
 import {
   formatSellingPrice, formatStockQuantity, getOrderUnitPrice, getOrderUnits, getSaleUnit,
@@ -216,7 +216,11 @@ function App() {
           {page === 'purchases' && <PurchasesPage purchases={purchases} products={products} onAdd={openPurchase} />}
           {page === 'customers' && <CustomersPage customers={customers} orders={orders} />}
           {page === 'invoices' && <InvoicesPage orders={orders} invoices={invoices} profile={profile} onGenerate={async (order) => { const number = `INV-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`; await confirm(() => createInvoice({ id: id('INV'), number, orderId: order.id, date: today() }), 'Invoice generated.'); }} />}
-          {page === 'reports' && <ReportsPage orders={orders} products={products} movements={movements} customers={customers} legacyAvailable={legacyAvailable} backupStatus={deviceBackupStatus} onBackup={() => downloadBackup()} onLegacyBackup={() => downloadLegacyBackup(setNotice)} onLegacyImport={() => importLegacyStorage(refresh, setNotice)} onRestore={(file) => restoreBackup(file, refresh, setNotice)} onConnectBackup={() => connectBackup(refresh, setNotice)} onAllowBackup={() => allowBackupPermission(setNotice)} onDisconnectBackup={() => disconnectBackup(setNotice)} />}
+          {page === 'reports' && <ReportsPage orders={orders} products={products} movements={movements} customers={customers} legacyAvailable={legacyAvailable} backupStatus={deviceBackupStatus} onDeleteMovementHistory={() => {
+            if (!movements.length) return;
+            const confirmed = window.confirm(`Delete all ${movements.length} stock movement records from this device? Current stock, products, orders, customers, purchases, and invoices will remain unchanged. This cannot be undone. Download a JSON backup first if you may need this history.`);
+            if (confirmed) void confirm(async () => { await clearInventoryMovementHistory(); }, 'Stock movement history cleared. Current stock and business records were kept.');
+          }} onBackup={() => downloadBackup()} onLegacyBackup={() => downloadLegacyBackup(setNotice)} onLegacyImport={() => importLegacyStorage(refresh, setNotice)} onRestore={(file) => restoreBackup(file, refresh, setNotice)} onConnectBackup={() => connectBackup(refresh, setNotice)} onAllowBackup={() => allowBackupPermission(setNotice)} onDisconnectBackup={() => disconnectBackup(setNotice)} />}
           {page === 'settings' && <SettingsPage profile={profile} fields={fields} onProfile={async (p) => { await confirm(() => saveProfileAndFields(p, fields), 'Business profile saved.'); }} onFields={async (f) => { await confirm(() => saveProfileAndFields(profile, f), 'Custom fields saved.'); }} />}
         </div>
       </main>
@@ -433,12 +437,12 @@ function InventoryPage({ products, movements, onAdd, onEdit, onAdjust }: { produ
 function PurchasesPage({ purchases, products, onAdd }: { purchases: Purchase[]; products: Product[]; onAdd: () => void }) {
   return <>
     <div className="page-head"><div><div className="eyebrow">Stock in</div><h1>Stock Purchases</h1><p className="sub">Record supplier purchases and restock inventory.</p></div><button className="btn primary" onClick={onAdd}>＋ Record purchase</button></div>
-    <div className="panel"><div className="panel-head"><h2>Purchase history</h2></div>{purchases.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Supplier</th><th>Product</th><th>Quantity</th><th>Unit cost</th><th>Total</th><th>Reference</th></tr></thead><tbody>{[...purchases].sort((a,b) => b.date.localeCompare(a.date)).map(p => { const product = products.find(candidate => candidate.id === p.productId); const unit = p.unit || (product ? getSaleUnit(product) : 'Units'); return <tr key={p.id}><td>{p.date}</td><td>{p.supplier || '—'}</td><td><b>{p.productName}</b></td><td>{p.quantity} {unit}</td><td>{money(p.unitCost)} / {unit}</td><td><b>{money(p.total)}</b></td><td>{p.reference || '—'}</td></tr>; })}</tbody></table></div> : <div className="empty"><b>No stock purchases</b>Record the first purchase to add inventory.</div>}</div>
+    <div className="panel"><div className="panel-head"><h2>Purchase history</h2></div>{purchases.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Supplier</th><th>Product</th><th>Quantity</th><th>Reference</th></tr></thead><tbody>{[...purchases].sort((a,b) => b.date.localeCompare(a.date)).map(p => { const product = products.find(candidate => candidate.id === p.productId); const unit = p.unit || (product ? getSaleUnit(product) : 'Units'); return <tr key={p.id}><td>{p.date}</td><td>{p.supplier || '—'}</td><td><b>{p.productName}</b></td><td>{p.quantity} {unit}</td><td>{p.reference || '—'}</td></tr>; })}</tbody></table></div> : <div className="empty"><b>No stock purchases</b>Record the first purchase to add inventory.</div>}</div>
   </>;
 }
 
 function PurchaseModal({ products, onClose, onSaved }: { products: Product[]; onClose: () => void; onSaved: (p: Purchase) => Promise<void> }) {
-  const [form, setForm] = useState({ date: today(), supplier: '', productId: '', unit: 'Pieces', quantity: 1, unitCost: 0, reference: '', remarks: '' });
+  const [form, setForm] = useState({ date: today(), supplier: '', productId: '', unit: 'Pieces', quantity: 1, reference: '', remarks: '' });
   const product = products.find(p => p.id === form.productId);
   const purchaseUnits = product ? getOrderUnits(product) : ['Pieces'];
   return <>
@@ -449,12 +453,11 @@ function PurchaseModal({ products, onClose, onSaved }: { products: Product[]; on
       <label className="form-field"><span>Product *</span><select value={form.productId} onChange={e => { const selected = products.find(p => p.id === e.target.value); setForm(v => ({ ...v, productId: e.target.value, unit: selected ? getSaleUnit(selected) : 'Pieces' })); }}><option value="">Choose product…</option>{products.filter(p => p.status === 'Active').map(p => <option value={p.id} key={p.id}>{p.name} ({formatStockQuantity(p)})</option>)}</select></label>
       <label className="form-field"><span>Purchase unit</span><select value={form.unit} onChange={e => setForm(v => ({ ...v, unit: e.target.value }))}>{purchaseUnits.map(unit => <option key={unit}>{unit}</option>)}</select></label>
       <label className="form-field"><span>Quantity ({form.unit}) *</span><input type="number" min="0.001" step="0.001" value={form.quantity} onChange={e => setForm(v => ({ ...v, quantity: Number(e.target.value) }))} /></label>
-      <label className="form-field"><span>Unit cost (₹ / {form.unit})</span><input type="number" min="0" step="0.01" value={form.unitCost} onChange={e => setForm(v => ({ ...v, unitCost: Number(e.target.value) }))} /></label>
       <label className="form-field"><span>Invoice / reference</span><input value={form.reference} onChange={e => setForm(v => ({ ...v, reference: e.target.value }))} /></label>
       <label className="form-field full"><span>Remarks</span><textarea value={form.remarks} onChange={e => setForm(v => ({ ...v, remarks: e.target.value }))} /></label>
-      <div className="form-field full"><div className="total-strip"><span>Total purchase amount</span><b>{money(form.quantity * form.unitCost)}</b></div>{product && <small className="muted">Added to inventory as {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(orderQuantityToStock(product, form.quantity, form.unit))} {product.unit}.</small>}</div>
+      {product && <div className="form-field full"><small className="muted">Added to inventory as {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(orderQuantityToStock(product, form.quantity, form.unit))} {product.unit}.</small></div>}
     </div>
-    <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!product || form.quantity <= 0} onClick={() => onSaved({ id: id('PUR'), ...form, productName: product?.name || '', total: form.quantity * form.unitCost })}>Save purchase</button></div>
+    <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!product || form.quantity <= 0} onClick={() => onSaved({ id: id('PUR'), ...form, productName: product?.name || '' })}>Save purchase</button></div>
   </>;
 }
 
@@ -478,13 +481,14 @@ function InvoicesPage({ orders, invoices, profile, onGenerate }: { orders: Order
   </>;
 }
 
-function ReportsPage({ orders, products, movements, customers, legacyAvailable, backupStatus, onBackup, onLegacyBackup, onLegacyImport, onRestore, onConnectBackup, onAllowBackup, onDisconnectBackup }: {
+function ReportsPage({ orders, products, movements, customers, legacyAvailable, backupStatus, onDeleteMovementHistory, onBackup, onLegacyBackup, onLegacyImport, onRestore, onConnectBackup, onAllowBackup, onDisconnectBackup }: {
   orders: Order[];
   products: Product[];
   movements: InventoryMovement[];
   customers: Customer[];
   legacyAvailable: boolean;
   backupStatus: DeviceBackupStatus;
+  onDeleteMovementHistory: () => void;
   onBackup: () => void;
   onLegacyBackup: () => void;
   onLegacyImport: () => void;
@@ -521,7 +525,7 @@ function ReportsPage({ orders, products, movements, customers, legacyAvailable, 
   return <>
     <div className="page-head"><div><div className="eyebrow">Business intelligence</div><h1>Reports & Analytics</h1><p className="sub">Export records and review stock movements.</p></div></div>
     <div className="panel"><div className="panel-head"><h2>Filtered reports</h2><div className="toolbar"><input className="field" type="date" value={from} onChange={e => setFrom(e.target.value)} /><input className="field" type="date" value={to} onChange={e => setTo(e.target.value)} /><button className="btn" onClick={() => void exportCSV().catch(error => window.alert(error instanceof Error ? error.message : 'CSV export failed.'))}>Download CSV</button><button className="btn primary" onClick={() => void exportExcel().catch(error => window.alert(error instanceof Error ? error.message : 'Excel export failed.'))}><ArrowDownToLine size={16}/>Download Excel</button><button className="btn" onClick={() => window.print()}>Print / PDF</button></div></div><div className="report-summary"><div><span>Filtered sales</span><b>{money(filtered.reduce((s,o) => s + o.total, 0))}</b></div><div><span>Orders</span><b>{filtered.length}</b></div><div><span>Pending balance</span><b>{money(filtered.reduce((s,o) => s + o.balance, 0))}</b></div><div><span>Stock selling value</span><b>{money(products.reduce((sum, product) => sum + getStockSellingValue(product), 0))}</b></div></div></div>
-    <div className="panel"><div className="panel-head"><h2>Stock movement history</h2></div>{movements.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Product</th><th>Type</th><th>Added</th><th>Deducted</th><th>Previous</th><th>New stock</th><th>Order</th></tr></thead><tbody>{[...movements].sort((a,b) => b.date.localeCompare(a.date)).slice(0,100).map(m => { const unit = m.unit || products.find(product => product.id === m.productId)?.unit || ''; return <tr key={m.id}><td>{new Date(m.date).toLocaleString('en-IN')}</td><td>{m.productName}</td><td>{m.type}</td><td>{m.quantityAdded ? `${m.quantityAdded} ${unit}` : '—'}</td><td>{m.quantityDeducted ? `${m.quantityDeducted} ${unit}` : '—'}</td><td>{m.previousStock} {unit}</td><td><b>{m.newStock} {unit}</b></td><td>{m.relatedOrderId || '—'}</td></tr>; })}</tbody></table></div> : <div className="empty"><b>No inventory movements</b>Purchases and orders will create traceable entries.</div>}</div>
+    <div className="panel"><div className="panel-head"><h2>Stock movement history</h2><button className="btn danger" onClick={onDeleteMovementHistory} disabled={!movements.length}>Delete history</button></div>{movements.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Product</th><th>Type</th><th>Added</th><th>Deducted</th><th>Previous</th><th>New stock</th><th>Order</th></tr></thead><tbody>{[...movements].sort((a,b) => b.date.localeCompare(a.date)).slice(0,100).map(m => { const unit = m.unit || products.find(product => product.id === m.productId)?.unit || ''; return <tr key={m.id}><td>{new Date(m.date).toLocaleString('en-IN')}</td><td>{m.productName}</td><td>{m.type}</td><td>{m.quantityAdded ? `${m.quantityAdded} ${unit}` : '—'}</td><td>{m.quantityDeducted ? `${m.quantityDeducted} ${unit}` : '—'}</td><td>{m.previousStock} {unit}</td><td><b>{m.newStock} {unit}</b></td><td>{m.relatedOrderId || '—'}</td></tr>; })}</tbody></table></div> : <div className="empty"><b>No inventory movements</b>Purchases and orders will create traceable entries.</div>}</div>
     <DeviceBackupCard status={backupStatus} onConnect={onConnectBackup} onAllow={onAllowBackup} onDisconnect={onDisconnectBackup} />
     <div className="settings-grid"><div className="settings-card"><h3>JSON backup</h3><p>Download every business record stored on this device.</p><button className="btn primary" onClick={onBackup}>Download backup</button></div><div className="settings-card"><h3>Upload backup to this device</h3><p>Merge records by ID. Existing records on this device win if an ID already exists.</p><input className="field" type="file" accept=".json,application/json" onChange={e => { const file = e.currentTarget.files?.[0]; if (file) onRestore(file); e.currentTarget.value = ''; }}/></div></div>
     {legacyAvailable && <div className="settings-card migration-card"><h3>Older browser data found</h3><p>The original app used localStorage. This workflow exports a backup before adding those records to IndexedDB. It keeps the original localStorage entry and skips conflicting record IDs.</p><div className="toolbar"><button className="btn" onClick={onLegacyBackup}>Download old browser backup</button><button className="btn primary" onClick={onLegacyImport}>Back up and import old browser records</button></div></div>}

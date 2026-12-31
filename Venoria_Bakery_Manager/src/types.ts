@@ -96,8 +96,8 @@ export type Purchase = {
   quantity: number;
   unit?: string;
   stockQuantity?: number;
-  unitCost: number;
-  total: number;
+  unitCost?: number;
+  total?: number;
   reference: string;
   remarks: string;
 };
