@@ -6,11 +6,13 @@ Venoria is a responsive bakery-management app built with React, TypeScript and V
 
 - Each browser profile/device keeps a separate copy of Venoria's records. Data does not automatically sync between a laptop and phone.
 - The deployed HTTPS website and its installed PWA use browser storage for that origin. Do not clear the site's data or uninstall the browser/PWA without first saving a backup.
-- Use **Reports & Analytics → Download backup** to export this device's records as JSON. Keep the file somewhere safe; it may contain customer and business information.
-- On another device, open Venoria and use **Reports & Analytics → Restore backup** to import the file. Restore replaces the records in that browser after confirmation.
+- The browser database (IndexedDB) remains the working store. In a browser that supports file access, use **Reports & Analytics → Connect backup file** and grant permission to a JSON file in a device folder. Venoria then updates that file after saved changes. The app shows permission, write, and file-conflict problems instead of silently claiming the file was updated.
+- The app's database upgrade only adds metadata for the connected file; it does not clear or replace existing business tables.
+- Some mobile browsers do not support keeping a file connected, and browser permission may need to be granted again. Use **Download backup** as a fallback; keep the file somewhere safe because it may contain customer and business information.
+- On another device, open Venoria and upload the JSON file under **Reports & Analytics**. Import merges records by ID: existing records on the destination device are kept when IDs conflict, and no existing records are deleted. The uploaded file can also be connected there for future automatic file updates if supported.
 - If **Older browser data found** appears, download its backup first, then use **Back up and import old browser records**. Existing IndexedDB records and the original localStorage entry are preserved.
 
-Local browser storage is not a cloud backup and does not protect against device loss, browser-data clearing, or hardware failure. Export backups regularly and store them securely.
+Local browser storage and the connected file are not cloud synchronization. The file is a portable backup you must transfer yourself; two devices do not continuously share changes. Local browser storage does not protect against device loss, browser-data clearing, or hardware failure. Keep a separate backup copy and store it securely.
 
 ## Development
 
@@ -45,7 +47,7 @@ The PWA caches the static app shell. IndexedDB stores business records locally. 
 - Multi-product orders with product autocomplete and local stock deduction/reversal
 - Customers, invoices and print/save-as-PDF
 - Reports, CSV and XLSX exports, custom order fields and business settings
-- JSON backup/restore and legacy browser-data import
+- JSON backup/export, connected-file backup where supported, merge import and legacy browser-data import
 - Installable PWA with a static-shell cache
 
 ## Build and preview

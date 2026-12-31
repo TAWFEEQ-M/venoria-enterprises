@@ -74,28 +74,6 @@ export async function createBackup(): Promise<Record<string, unknown>> {
   };
 }
 
-export async function importBackup(backup: Record<string, unknown>) {
-  await restoreLocalBackup(backup);
-}
-
-export async function restoreLocalBackup(backup: Record<string, unknown>) {
-  if (!Array.isArray(backup.orders)) throw new Error('This is not a supported Venoria backup.');
-  await db.transaction('rw', db.tables, async () => {
-    await Promise.all([
-      db.products.clear(), db.customers.clear(), db.orders.clear(), db.movements.clear(),
-      db.purchases.clear(), db.invoices.clear(), db.customFields.clear(), db.settings.clear(),
-    ]);
-    if (Array.isArray(backup.products)) await db.products.bulkPut(backup.products as Product[]);
-    if (Array.isArray(backup.customers)) await db.customers.bulkPut(backup.customers as Customer[]);
-    if (Array.isArray(backup.orders)) await db.orders.bulkPut(backup.orders as Order[]);
-    if (Array.isArray(backup.movements)) await db.movements.bulkPut(backup.movements as InventoryMovement[]);
-    if (Array.isArray(backup.purchases)) await db.purchases.bulkPut(backup.purchases as Purchase[]);
-    if (Array.isArray(backup.invoices)) await db.invoices.bulkPut(backup.invoices as Invoice[]);
-    if (Array.isArray(backup.customFields)) await db.customFields.bulkPut(backup.customFields as CustomField[]);
-    if (Array.isArray(backup.settings)) await db.settings.bulkPut(backup.settings as Profile[]);
-  });
-}
-
 export async function mergeBackupLocally(backup: Record<string, unknown>) {
   if (!Array.isArray(backup.orders)) throw new Error('This is not a supported Venoria backup.');
   const records = <T>(key: string): T[] => {
@@ -136,7 +114,12 @@ export async function mergeBackupLocally(backup: Record<string, unknown>) {
       if (!await db.customFields.get(record.id)) { await db.customFields.add(record); added++; }
     }
     for (const record of settings) {
-      if (!await db.settings.get(record.id)) { await db.settings.add(record); added++; }
+      const existing = await db.settings.get(record.id);
+      const isDefaultProfile = record.id === 'profile'
+        && existing?.name === 'Venoria Enterprises'
+        && !existing.phone
+        && !existing.address;
+      if (!existing || isDefaultProfile) { await db.settings.put(record); added++; }
     }
   });
   return added;

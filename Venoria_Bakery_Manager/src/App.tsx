@@ -7,8 +7,14 @@ import {
 } from 'lucide-react';
 import { migrateLegacyData, readLegacyLocalStorage } from './db';
 import {
-  createBackup, createInvoice, importBackup, listRecords, mergeBackupLocally, saveProduct, saveProfileAndFields,
+  createBackup, createInvoice, listRecords, mergeBackupLocally, saveProduct, saveProfileAndFields,
 } from './storage';
+import {
+  connectDeviceBackupFile, disconnectDeviceBackupFile, flushDeviceBackup, getDeviceBackupStatus,
+  initializeDeviceBackup, pickDeviceBackupFile, requestDeviceBackupPermission,
+  runWithDeviceBackupPaused, subscribeDeviceBackup,
+} from './deviceBackup';
+import type { DeviceBackupStatus } from './deviceBackup';
 import { addPurchase, cancelOrder, deleteOrder, manualAdjustProduct, saveOrderWithStock } from './inventory';
 import type { Customer, CustomField, InventoryMovement, Invoice, Order, OrderItem, Product, Profile, Purchase } from './types';
 import { makeXlsx } from './xlsx';
@@ -24,6 +30,13 @@ const pageFromPath = (): Page => {
   return pageKeys.includes(path) ? path : 'dashboard';
 };
 
+function withBackupStatus(message: string, backupStatus: DeviceBackupStatus) {
+  if (backupStatus.status === 'conflict') return `${message} Browser data was saved, but the backup file changed elsewhere; automatic file updates are paused.`;
+  if (backupStatus.status === 'permission-needed') return `${message} Browser data was saved; allow file access to update the backup file.`;
+  if (backupStatus.status === 'error') return `${message} Browser data was saved, but the file backup failed: ${backupStatus.message || 'unknown error'}`;
+  return message;
+}
+
 function App() {
   const [page, setPage] = useState<Page>(pageFromPath);
   const [products, setProducts] = useState<Product[]>([]);
@@ -38,6 +51,7 @@ function App() {
   const [loadError, setLoadError] = useState('');
   const [storageReady, setStorageReady] = useState(false);
   const [legacyAvailable, setLegacyAvailable] = useState(false);
+  const [deviceBackupStatus, setDeviceBackupStatus] = useState<DeviceBackupStatus>(getDeviceBackupStatus());
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const [modal, setModal] = useState<ReactNode>(null);
@@ -90,6 +104,13 @@ function App() {
   }, [storageReady]);
 
   useEffect(() => {
+    if (!storageReady) return;
+    const unsubscribe = subscribeDeviceBackup(setDeviceBackupStatus);
+    void initializeDeviceBackup();
+    return unsubscribe;
+  }, [storageReady]);
+
+  useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(''), 3800);
     return () => window.clearTimeout(timer);
@@ -114,7 +135,7 @@ function App() {
     try {
       await action();
       await refresh();
-      setNotice(success);
+      setNotice(withBackupStatus(success, await flushDeviceBackup()));
       return true;
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'The operation could not be completed.');
@@ -191,7 +212,7 @@ function App() {
           {page === 'purchases' && <PurchasesPage purchases={purchases} products={products} onAdd={openPurchase} />}
           {page === 'customers' && <CustomersPage customers={customers} orders={orders} />}
           {page === 'invoices' && <InvoicesPage orders={orders} invoices={invoices} profile={profile} onGenerate={async (order) => { const number = `INV-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`; await confirm(() => createInvoice({ id: id('INV'), number, orderId: order.id, date: today() }), 'Invoice generated.'); }} />}
-          {page === 'reports' && <ReportsPage orders={orders} products={products} movements={movements} customers={customers} legacyAvailable={legacyAvailable} onBackup={() => downloadBackup()} onLegacyBackup={() => downloadLegacyBackup(setNotice)} onLegacyImport={() => importLegacyStorage(refresh, setNotice)} onRestore={(file) => restoreBackup(file, refresh, setNotice)} />}
+          {page === 'reports' && <ReportsPage orders={orders} products={products} movements={movements} customers={customers} legacyAvailable={legacyAvailable} backupStatus={deviceBackupStatus} onBackup={() => downloadBackup()} onLegacyBackup={() => downloadLegacyBackup(setNotice)} onLegacyImport={() => importLegacyStorage(refresh, setNotice)} onRestore={(file) => restoreBackup(file, refresh, setNotice)} onConnectBackup={() => connectBackup(refresh, setNotice)} onAllowBackup={() => allowBackupPermission(setNotice)} onDisconnectBackup={() => disconnectBackup(setNotice)} />}
           {page === 'settings' && <SettingsPage profile={profile} fields={fields} onProfile={async (p) => { await confirm(() => saveProfileAndFields(p, fields), 'Business profile saved.'); }} onFields={async (f) => { await confirm(() => saveProfileAndFields(profile, f), 'Custom fields saved.'); }} />}
         </div>
       </main>
@@ -356,7 +377,21 @@ function InvoicesPage({ orders, invoices, profile, onGenerate }: { orders: Order
   </>;
 }
 
-function ReportsPage({ orders, products, movements, customers, legacyAvailable, onBackup, onLegacyBackup, onLegacyImport, onRestore }: { orders: Order[]; products: Product[]; movements: InventoryMovement[]; customers: Customer[]; legacyAvailable: boolean; onBackup: () => void; onLegacyBackup: () => void; onLegacyImport: () => void; onRestore: (file: File) => void }) {
+function ReportsPage({ orders, products, movements, customers, legacyAvailable, backupStatus, onBackup, onLegacyBackup, onLegacyImport, onRestore, onConnectBackup, onAllowBackup, onDisconnectBackup }: {
+  orders: Order[];
+  products: Product[];
+  movements: InventoryMovement[];
+  customers: Customer[];
+  legacyAvailable: boolean;
+  backupStatus: DeviceBackupStatus;
+  onBackup: () => void;
+  onLegacyBackup: () => void;
+  onLegacyImport: () => void;
+  onRestore: (file: File) => void;
+  onConnectBackup: () => void;
+  onAllowBackup: () => void;
+  onDisconnectBackup: () => void;
+}) {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const filtered = orders.filter(o => (!from || o.date >= from) && (!to || o.date <= to));
@@ -386,9 +421,48 @@ function ReportsPage({ orders, products, movements, customers, legacyAvailable, 
     <div className="page-head"><div><div className="eyebrow">Business intelligence</div><h1>Reports & Analytics</h1><p className="sub">Export records and review stock movements.</p></div></div>
     <div className="panel"><div className="panel-head"><h2>Filtered reports</h2><div className="toolbar"><input className="field" type="date" value={from} onChange={e => setFrom(e.target.value)} /><input className="field" type="date" value={to} onChange={e => setTo(e.target.value)} /><button className="btn" onClick={() => void exportCSV().catch(error => window.alert(error instanceof Error ? error.message : 'CSV export failed.'))}>Download CSV</button><button className="btn primary" onClick={() => void exportExcel().catch(error => window.alert(error instanceof Error ? error.message : 'Excel export failed.'))}><ArrowDownToLine size={16}/>Download Excel</button><button className="btn" onClick={() => window.print()}>Print / PDF</button></div></div><div className="report-summary"><div><span>Filtered sales</span><b>{money(filtered.reduce((s,o) => s + o.total, 0))}</b></div><div><span>Orders</span><b>{filtered.length}</b></div><div><span>Pending balance</span><b>{money(filtered.reduce((s,o) => s + o.balance, 0))}</b></div><div><span>Inventory value</span><b>{money(products.reduce((s,p) => s + p.stock * p.purchaseCost, 0))}</b></div></div></div>
     <div className="panel"><div className="panel-head"><h2>Stock movement history</h2></div>{movements.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Product</th><th>Type</th><th>Added</th><th>Deducted</th><th>Previous</th><th>New stock</th><th>Order</th></tr></thead><tbody>{[...movements].sort((a,b) => b.date.localeCompare(a.date)).slice(0,100).map(m => <tr key={m.id}><td>{new Date(m.date).toLocaleString('en-IN')}</td><td>{m.productName}</td><td>{m.type}</td><td>{m.quantityAdded || '—'}</td><td>{m.quantityDeducted || '—'}</td><td>{m.previousStock}</td><td><b>{m.newStock}</b></td><td>{m.relatedOrderId || '—'}</td></tr>)}</tbody></table></div> : <div className="empty"><b>No inventory movements</b>Purchases and orders will create traceable entries.</div>}</div>
-    <div className="settings-grid"><div className="settings-card"><h3>JSON backup</h3><p>Download every business record stored on this device.</p><button className="btn primary" onClick={onBackup}>Download backup</button></div><div className="settings-card"><h3>Restore backup</h3><p>Replace this device’s current records after confirmation.</p><input className="field" type="file" accept=".json,application/json" onChange={e => e.target.files?.[0] && onRestore(e.target.files[0])}/></div></div>
+    <DeviceBackupCard status={backupStatus} onConnect={onConnectBackup} onAllow={onAllowBackup} onDisconnect={onDisconnectBackup} />
+    <div className="settings-grid"><div className="settings-card"><h3>JSON backup</h3><p>Download every business record stored on this device.</p><button className="btn primary" onClick={onBackup}>Download backup</button></div><div className="settings-card"><h3>Upload backup to this device</h3><p>Merge records by ID. Existing records on this device win if an ID already exists.</p><input className="field" type="file" accept=".json,application/json" onChange={e => { const file = e.currentTarget.files?.[0]; if (file) onRestore(file); e.currentTarget.value = ''; }}/></div></div>
     {legacyAvailable && <div className="settings-card migration-card"><h3>Older browser data found</h3><p>The original app used localStorage. This workflow exports a backup before adding those records to IndexedDB. It keeps the original localStorage entry and skips conflicting record IDs.</p><div className="toolbar"><button className="btn" onClick={onLegacyBackup}>Download old browser backup</button><button className="btn primary" onClick={onLegacyImport}>Back up and import old browser records</button></div></div>}
   </>;
+}
+
+function DeviceBackupCard({ status, onConnect, onAllow, onDisconnect }: {
+  status: DeviceBackupStatus;
+  onConnect: () => void;
+  onAllow: () => void;
+  onDisconnect: () => void;
+}) {
+  const stateText: Record<DeviceBackupStatus['status'], string> = {
+    unsupported: 'Automatic file updates are not supported in this browser.',
+    disconnected: 'No backup file connected. Records are still saved in this browser database.',
+    checking: 'Checking the connected backup file…',
+    ready: 'The backup file is connected and up to date.',
+    pending: 'A change is saved in the browser; the file backup is queued.',
+    writing: 'Updating the connected backup file…',
+    'permission-needed': 'File access permission is needed before the backup can be updated.',
+    conflict: status.message || 'The file changed outside Venoria. Automatic updates are paused to protect its contents.',
+    error: status.message || 'The backup file could not be updated.',
+  };
+  const needsPermission = status.status === 'permission-needed';
+  const fileAccessUnavailable = status.status === 'unsupported';
+  const hasConnection = Boolean(status.fileName);
+
+  return <div className="settings-card backup-card">
+    <h3>Device folder backup</h3>
+    <p>Connect a JSON file once. Venoria updates it after saved changes when this browser supports file access. Keep the downloaded backup or use upload/import as a fallback.</p>
+    <div className={`backup-state ${status.status === 'error' || status.status === 'conflict' ? 'error' : ''}`} role="status" aria-live="polite">
+      <b>{status.fileName ? `File: ${status.fileName}` : 'Backup status'}</b>
+      <span>{stateText[status.status]}</span>
+      {status.lastSyncedAt && <small>Last written: {new Date(status.lastSyncedAt).toLocaleString()}</small>}
+    </div>
+    <div className="toolbar">
+      {needsPermission
+        ? <button className="btn primary" onClick={onAllow}>Allow file access</button>
+        : <button className="btn primary" disabled={fileAccessUnavailable} onClick={onConnect}>{hasConnection ? 'Reconnect / merge a file' : 'Connect backup file'}</button>}
+      {hasConnection && <button className="btn" onClick={onDisconnect}>Disconnect file</button>}
+    </div>
+  </div>;
 }
 
 function SettingsPage({ profile, fields, onProfile, onFields }: { profile: Profile; fields: CustomField[]; onProfile: (p: Profile) => Promise<void>; onFields: (f: CustomField[]) => Promise<void> }) {
@@ -443,23 +517,75 @@ async function importLegacyStorage(refresh: () => Promise<void>, setNotice: (mes
     if (!window.confirm('A backup copy download has started. Save it first, then confirm to add missing records to IndexedDB. Existing local records and the original localStorage data will not be overwritten or deleted. Continue?')) return;
     const added = await mergeBackupLocally(backup);
     await refresh();
-    setNotice(`${added} legacy records were added. Existing records were preserved.`);
+    setNotice(withBackupStatus(`${added} legacy records were added. Existing records were preserved.`, await flushDeviceBackup()));
   } catch (error) {
     setNotice(error instanceof Error ? error.message : 'Legacy data could not be imported.');
   }
 }
 
+async function connectBackup(refresh: () => Promise<void>, setNotice: (message: string) => void) {
+  try {
+    const handle = await pickDeviceBackupFile();
+    if (!handle) return;
+    let cancelled = false;
+    await runWithDeviceBackupPaused(async () => {
+      const file = await handle.getFile();
+      if (file.size > 0) {
+        const parsed: unknown = JSON.parse(await file.text());
+        const backup = normalizeBackup(asBackupObject(parsed));
+        const proceed = window.confirm('This file already contains Venoria data. Merge its records into this device, keeping this device’s version when an ID already exists? After merging, the selected file will be updated with the combined data.');
+        if (!proceed) {
+          cancelled = true;
+          return;
+        }
+        const added = await mergeBackupLocally(backup);
+        await refresh();
+        setNotice(`${added} records were merged from the selected file.`);
+      }
+      await connectDeviceBackupFile(handle);
+    });
+    if (!cancelled) setNotice('Backup file connected. Future saved changes will update it automatically when file access is available.');
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : 'Backup file could not be connected.');
+  }
+}
+
+async function allowBackupPermission(setNotice: (message: string) => void) {
+  await requestDeviceBackupPermission();
+  const status = getDeviceBackupStatus();
+  setNotice(status.status === 'ready'
+    ? 'File access restored. The connected backup is ready.'
+    : withBackupStatus('File access could not be restored.', status));
+}
+
+async function disconnectBackup(setNotice: (message: string) => void) {
+  if (!window.confirm('Disconnect automatic file updates? Your browser records and the backup file will not be deleted.')) return;
+  try {
+    await disconnectDeviceBackupFile();
+    setNotice('Automatic file updates disconnected. Browser records and the backup file were kept.');
+  } catch (error) {
+    setNotice(error instanceof Error ? error.message : 'Backup file could not be disconnected.');
+  }
+}
+
 async function restoreBackup(file: File, refresh: () => Promise<void>, setNotice: (m: string) => void) {
   try {
-    const backup = normalizeBackup(JSON.parse(await file.text()));
-    const confirmation = 'Replace all Venoria records stored in this browser with this backup? Download a backup first if needed.';
-    if (!window.confirm(confirmation)) return;
-    await importBackup(backup);
+    const parsed: unknown = JSON.parse(await file.text());
+    const backup = normalizeBackup(asBackupObject(parsed));
+    if (!window.confirm('Merge this backup into the records on this device? Existing local records with matching IDs will be kept; no local records will be deleted.')) return;
+    const added = await mergeBackupLocally(backup);
     await refresh();
-    setNotice('Backup restored on this device.');
+    setNotice(withBackupStatus(`${added} records were merged into this device.`, await flushDeviceBackup()));
   } catch (error) {
     setNotice(error instanceof Error ? error.message : 'Backup could not be restored.');
   }
+}
+
+function asBackupObject(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('This is not a supported Venoria backup.');
+  }
+  return input as Record<string, unknown>;
 }
 
 function normalizeBackup(input: Record<string, unknown>): Record<string, unknown> {

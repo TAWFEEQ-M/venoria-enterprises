@@ -1,6 +1,25 @@
 import Dexie, { type EntityTable } from 'dexie';
 import type { Customer, CustomField, InventoryMovement, Invoice, Order, Product, Profile, Purchase } from './types';
 
+export interface BackupFileHandle {
+  name: string;
+  getFile(): Promise<File>;
+  createWritable(): Promise<{
+    write(data: string): Promise<void>;
+    close(): Promise<void>;
+    abort?(): Promise<void>;
+  }>;
+  queryPermission?(options: { mode: 'readwrite' }): Promise<'granted' | 'prompt' | 'denied'>;
+  requestPermission?(options: { mode: 'readwrite' }): Promise<'granted' | 'prompt' | 'denied'>;
+}
+
+export interface DeviceBackupConnection {
+  id: 'primary';
+  fileHandle: BackupFileHandle;
+  contentHash: string;
+  lastSyncedAt: string;
+}
+
 export class VenoriaDatabase extends Dexie {
   products!: EntityTable<Product, 'id'>;
   customers!: EntityTable<Customer, 'id'>;
@@ -10,6 +29,7 @@ export class VenoriaDatabase extends Dexie {
   invoices!: EntityTable<Invoice, 'id'>;
   customFields!: EntityTable<CustomField, 'id'>;
   settings!: EntityTable<Profile, 'id'>;
+  backupConnections!: EntityTable<DeviceBackupConnection, 'id'>;
 
   constructor() {
     super('VenoriaBakeryERP');
@@ -22,6 +42,17 @@ export class VenoriaDatabase extends Dexie {
       invoices: 'id, number, orderId, date',
       customFields: 'id, name, type',
       settings: 'id',
+    });
+    this.version(2).stores({
+      products: 'id, name, category, sku, status',
+      customers: 'id, name, phone, state',
+      orders: 'id, date, deliveryDate, customerId, customer, paymentStatus, deliveryStatus',
+      movements: 'id, date, productId, type, relatedOrderId',
+      purchases: 'id, date, supplier, productId',
+      invoices: 'id, number, orderId, date',
+      customFields: 'id, name, type',
+      settings: 'id',
+      backupConnections: 'id',
     });
   }
 }
