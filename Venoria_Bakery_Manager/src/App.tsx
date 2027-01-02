@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
   Archive, ArrowDownToLine, Boxes, ChevronRight, CircleDollarSign,
-  ClipboardList, LayoutDashboard, PackagePlus,
-  Menu, Printer, ReceiptText, Settings, ShoppingCart, Users, Warehouse,
+  ClipboardList, LayoutDashboard, PackagePlus, Menu, Printer, ReceiptText,
+  Settings, ShoppingCart, Trash2, Users, Warehouse,
   X,
 } from 'lucide-react';
 import { migrateLegacyData, readLegacyLocalStorage } from './db';
@@ -19,7 +19,7 @@ import {
   runWithDeviceBackupPaused, subscribeDeviceBackup,
 } from './deviceBackup';
 import type { DeviceBackupStatus } from './deviceBackup';
-import { addPurchase, cancelOrder, deleteOrder, manualAdjustProduct, saveOrderWithStock } from './inventory';
+import { addPurchase, cancelOrder, deleteOrder, deleteProduct, manualAdjustProduct, saveOrderWithStock } from './inventory';
 import type { Customer, CustomField, InventoryMovement, Invoice, Order, OrderItem, Product, Profile, Purchase } from './types';
 import { makeXlsx } from './xlsx';
 
@@ -212,7 +212,7 @@ function App() {
         <div className="content">
           {page === 'dashboard' && <Dashboard orders={orders} products={products} openOrder={openNewOrder} navigate={navigate} />}
           {page === 'orders' && <OrdersPage orders={orders} openOrder={openEditOrder} onNew={openNewOrder} onCancel={(order) => confirm(() => cancelOrder(order), 'Order cancelled and stock reversed.')} onDelete={(order) => { if (window.confirm('Delete this order? Inventory will be reversed and movement history retained.')) confirm(() => deleteOrder(order), 'Order deleted; inventory history retained.'); }} />}
-          {page === 'inventory' && <InventoryPage products={products} movements={movements} onAdd={openAddProduct} onEdit={openEditProduct} onAdjust={openAdjustProduct} />}
+          {page === 'inventory' && <InventoryPage products={products} movements={movements} onAdd={openAddProduct} onEdit={openEditProduct} onAdjust={openAdjustProduct} onDelete={(product) => { if (window.confirm(`Delete "${product.name}"? Its stock must be zero and it cannot be used by an active order. Historical orders and stock movement records will be retained.`)) void confirm(() => deleteProduct(product), 'Product deleted; historical records retained.'); }} />}
           {page === 'purchases' && <PurchasesPage purchases={purchases} products={products} onAdd={openPurchase} />}
           {page === 'customers' && <CustomersPage customers={customers} orders={orders} />}
           {page === 'invoices' && <InvoicesPage orders={orders} invoices={invoices} profile={profile} onGenerate={async (order) => { const number = `INV-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`; await confirm(() => createInvoice({ id: id('INV'), number, orderId: order.id, date: today() }), 'Invoice generated.'); }} />}
@@ -293,7 +293,6 @@ function ProductModal({ product, onClose, onSaved }: { product?: Product; onClos
   const hasPackageWeight = canWeighPerSaleUnit && form.unitWeightGrams > 0;
   const canPriceByGram = isMassUnit || hasPackageWeight;
   const unitConfigurationLocked = Boolean(product && (product.stock > 0 || product.unitWeightGrams));
-  const weightLocked = Boolean(product?.unitWeightGrams);
   const stockUnit = hasPackageWeight ? 'Grams' : form.saleUnit;
   const stock = hasPackageWeight ? form.stockCount * form.unitWeightGrams : form.stockCount;
   const minStock = hasPackageWeight ? form.minStockCount * form.unitWeightGrams : form.minStockCount;
@@ -356,6 +355,23 @@ function ProductModal({ product, onClose, onSaved }: { product?: Product; onClos
     });
   }
 
+  function changeUnitWeight(nextWeight: number) {
+    setForm(current => {
+      const unitWeightGrams = product?.unitWeightGrams ? Math.max(0.001, nextWeight) : nextWeight;
+      if (current.unitWeightGrams <= 0 || unitWeightGrams <= 0) {
+        return { ...current, unitWeightGrams };
+      }
+      const stockGrams = current.stockCount * current.unitWeightGrams;
+      const minimumStockGrams = current.minStockCount * current.unitWeightGrams;
+      return {
+        ...current,
+        unitWeightGrams,
+        stockCount: stockGrams / unitWeightGrams,
+        minStockCount: minimumStockGrams / unitWeightGrams,
+      };
+    });
+  }
+
   return <>
     <ModalHead title={product ? 'Edit product' : 'Add product'} onClose={onClose} />
     <div className="form-grid">
@@ -363,7 +379,7 @@ function ProductModal({ product, onClose, onSaved }: { product?: Product; onClos
       <label className="form-field"><span>Category *</span><input value={form.category} list="categories" onChange={e => set('category', e.target.value)} required /><datalist id="categories"><option>Cakes</option><option>Pastries</option><option>Cookies</option><option>Breads</option><option>Chocolates</option><option>Cupcakes</option><option>Snacks</option><option>Custom Orders</option></datalist></label>
       <label className="form-field"><span>SKU / product code</span><input value={form.sku} onChange={e => set('sku', e.target.value)} /></label>
       <label className="form-field"><span>Selling unit</span><select value={form.saleUnit} disabled={unitConfigurationLocked} onChange={e => changeSaleUnit(e.target.value as Product['unit'])}>{['Pieces','Kilograms','Grams','Boxes','Packets','Litres','Dozens'].map(u => <option key={u} disabled={form.unitWeightGrams > 0 && u === 'Litres'}>{u}</option>)}</select></label>
-      {canWeighPerSaleUnit && <label className="form-field"><span>Weight per piece / package (grams)</span><input type="number" min="0" step="0.001" value={form.unitWeightGrams || ''} onChange={e => set('unitWeightGrams', Math.max(0, Number(e.target.value)))} disabled={weightLocked} placeholder="Optional" /><small className="muted">{weightLocked ? 'Locked after setup so historical order stock conversions remain accurate.' : 'For example, one cookie packet weighs 150 g.'}</small></label>}
+      {canWeighPerSaleUnit && <label className="form-field"><span>Weight per piece / package (grams)</span><input type="number" min={product?.unitWeightGrams ? '0.001' : '0'} step="0.001" value={form.unitWeightGrams || ''} onChange={e => changeUnitWeight(Math.max(0, Number(e.target.value)))} placeholder="Optional" /><small className="muted">{product?.unitWeightGrams ? 'Changing the weight keeps on-hand stock in grams; the package count updates.' : 'For example, one cookie packet weighs 150 g.'}</small></label>}
       <label className="form-field"><span>Selling price basis</span><select value={canPriceByGram ? form.sellingPriceBasis : 'sale_unit'} onChange={e => set('sellingPriceBasis', e.target.value as ProductDraft['sellingPriceBasis'])}><option value="sale_unit">Per {form.saleUnit}</option>{canPriceByGram && <option value="gram">Per gram</option>}</select></label>
       <label className="form-field"><span>Selling price (₹ / {canPriceByGram && form.sellingPriceBasis === 'gram' ? 'gram' : form.saleUnit})</span><input type="number" min="0" step="0.001" value={form.sellingPrice} onChange={e => set('sellingPrice', Number(e.target.value))} /></label>
       <label className="form-field"><span>Opening stock ({form.saleUnit})</span><input type="number" min="0" step="0.001" value={form.stockCount} onChange={e => set('stockCount', Number(e.target.value))} disabled={!!product} /></label>
@@ -373,7 +389,7 @@ function ProductModal({ product, onClose, onSaved }: { product?: Product; onClos
       <label className="form-field"><span>Status</span><select value={form.status} onChange={e => set('status', e.target.value as ProductDraft['status'])}><option>Active</option><option>Inactive</option></select></label>
       <label className="form-field full"><span>Description</span><textarea value={form.description} onChange={e => set('description', e.target.value)} /></label>
     </div>
-    <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!form.name.trim()} onClick={() => onSaved({ ...previewProduct, name: form.name.trim(), category: form.category.trim() || 'Other Bakery Items' })}>Save product</button></div>
+    <div className="modal-actions"><button className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!form.name.trim() || Boolean(product?.unitWeightGrams && form.unitWeightGrams <= 0)} onClick={() => onSaved({ ...previewProduct, name: form.name.trim(), category: form.category.trim() || 'Other Bakery Items' })}>Save product</button></div>
   </>;
 }
 
@@ -401,19 +417,65 @@ function OrdersPage({ orders, openOrder, onNew, onCancel, onDelete }: { orders: 
   const [query, setQuery] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [printing, setPrinting] = useState(false);
   const list = useMemo(() => orders.filter(o => {
     const hay = `${o.id} ${o.customer} ${o.phone} ${o.items.map(i => i.productName).join(' ')}`.toLowerCase();
     return hay.includes(query.toLowerCase()) && (!from || o.date >= from) && (!to || o.date <= to);
   }).sort((a, b) => b.date.localeCompare(a.date)), [orders, query, from, to]);
+  const activeOrders = list.filter(order => !order.cancelled);
+  const totalAmount = activeOrders.reduce((sum, order) => sum + order.total, 0);
+  const amountReceived = activeOrders.reduce((sum, order) => sum + order.advance, 0);
+  const balanceDue = activeOrders.reduce((sum, order) => sum + order.balance, 0);
+
+  useEffect(() => {
+    if (!printing) return;
+    document.body.classList.add('printing-orders');
+    const afterPrint = () => setPrinting(false);
+    window.addEventListener('afterprint', afterPrint, { once: true });
+    window.print();
+    return () => {
+      document.body.classList.remove('printing-orders');
+      window.removeEventListener('afterprint', afterPrint);
+    };
+  }, [printing]);
+
+  async function exportExcel() {
+    try {
+      const headers = ['Order ID', 'Date', 'Customer', 'Phone', 'Products', 'Total', 'Amount Received', 'Balance', 'Payment Mode', 'Payment Status', 'Delivery Date', 'Delivery Status'];
+      const rows = list.map(order => [
+        order.id, order.date, order.customer, order.phone,
+        order.items.map(item => `${item.productName} (${item.quantity} ${item.unit})`).join('; '),
+        order.total, order.advance, order.balance, order.paymentMode,
+        order.cancelled ? 'Cancelled' : order.paymentStatus, order.deliveryDate, order.deliveryStatus,
+      ]);
+      const file = await makeXlsx([headers, ...rows]);
+      const url = URL.createObjectURL(file);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `venoria-orders-${today()}.xlsx`;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : 'Excel export failed.');
+    }
+  }
+
   return <>
     <div className="page-head"><div><div className="eyebrow">Order workspace</div><h1>Orders</h1><p className="sub">Create and manage customer orders.</p></div><button className="btn primary" onClick={onNew}>＋ Add new order</button></div>
-    <div className="panel"><div className="panel-head"><h2>All orders</h2><div className="toolbar"><input className="field search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search customer or product…" /><input className="field" type="date" value={from} onChange={e => setFrom(e.target.value)} /><input className="field" type="date" value={to} onChange={e => setTo(e.target.value)} /></div></div>
+    <div className="report-summary order-summary"><div><span>Total order amount</span><b>{money(totalAmount)}</b></div><div><span>Amount received</span><b>{money(amountReceived)}</b></div><div><span>Balance due</span><b>{money(balanceDue)}</b></div><div><span>Active orders</span><b>{activeOrders.length}</b></div><small className="muted">Totals reflect matching orders; cancelled orders are excluded.</small></div>
+    <div className="panel"><div className="panel-head"><h2>All orders</h2><div className="toolbar"><input className="field search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search customer or product…" /><input className="field" type="date" value={from} onChange={e => setFrom(e.target.value)} /><input className="field" type="date" value={to} onChange={e => setTo(e.target.value)} /><button className="btn" onClick={() => setPrinting(true)}><Printer size={16}/>Print / Save PDF</button><button className="btn primary" onClick={() => void exportExcel()}><ArrowDownToLine size={16}/>Download Excel</button></div></div>
       {list.length ? <div className="table-wrap"><table><thead><tr><th>Order</th><th>Customer</th><th>Products</th><th>Delivery</th><th>Total</th><th>Balance</th><th>Status</th><th>Actions</th></tr></thead><tbody>{list.map(o => <tr key={o.id}><td><b>{o.id}</b><br/><span className="muted">{o.date}</span></td><td>{o.customer}<br/><span className="muted">{o.phone}</span></td><td>{o.items.map(i => i.productName).join(', ') || '—'}</td><td>{o.deliveryDate || '—'}<br/><span className="muted">{o.deliveryStatus}</span></td><td><b>{money(o.total)}</b></td><td>{money(o.balance)}</td><td><span className={`pill ${o.paymentStatus === 'Paid' ? 'paid' : o.paymentStatus === 'Partially Paid' ? 'partial' : 'pending'}`}>{o.cancelled ? 'Cancelled' : o.paymentStatus}</span></td><td><div className="row-actions"><button className="btn small" onClick={() => openOrder(o)}>Edit</button>{!o.cancelled && <button className="btn small" onClick={() => onCancel(o)}>Cancel</button>}<button className="btn small danger" onClick={() => onDelete(o)}>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No matching orders</b>Try changing the search or date range.</div>}
+    </div>
+    <div className="orders-print-report">
+      <h1>Order Summary</h1>
+      <p>Generated {today()} · {list.length} matching orders</p>
+      <div className="report-summary"><div><span>Total order amount</span><b>{money(totalAmount)}</b></div><div><span>Amount received</span><b>{money(amountReceived)}</b></div><div><span>Balance due</span><b>{money(balanceDue)}</b></div></div>
+      <table><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Products</th><th>Total</th><th>Received</th><th>Balance</th><th>Status</th></tr></thead><tbody>{list.map(order => <tr key={order.id}><td>{order.id}</td><td>{order.date}</td><td>{order.customer}<br/>{order.phone}</td><td>{order.items.map(item => `${item.productName} (${item.quantity} ${item.unit})`).join(', ') || '—'}</td><td>{money(order.total)}</td><td>{money(order.advance)}</td><td>{money(order.balance)}</td><td>{order.cancelled ? 'Cancelled' : order.paymentStatus}</td></tr>)}</tbody></table>
     </div>
   </>;
 }
 
-function InventoryPage({ products, movements, onAdd, onEdit, onAdjust }: { products: Product[]; movements: InventoryMovement[]; onAdd: () => void; onEdit: (p: Product) => void; onAdjust: (p: Product) => void }) {
+function InventoryPage({ products, movements, onAdd, onEdit, onAdjust, onDelete }: { products: Product[]; movements: InventoryMovement[]; onAdd: () => void; onEdit: (p: Product) => void; onAdjust: (p: Product) => void; onDelete: (p: Product) => void }) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('');
   const [filter, setFilter] = useState<'all' | 'low' | 'out'>('all');
@@ -429,7 +491,7 @@ function InventoryPage({ products, movements, onAdd, onEdit, onAdjust }: { produ
       <Stat label="Out of stock" value={String(products.filter(p => p.stock <= 0).length)} icon={<Archive />} />
     </div>
     <div className="panel"><div className="panel-head"><h2>Product catalogue</h2><div className="toolbar"><input className="field search" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search name or SKU…" /><select className="field" value={category} onChange={e => setCategory(e.target.value)}><option value="">All categories</option>{categories.map(c => <option key={c}>{c}</option>)}</select><select className="field" value={filter} onChange={e => setFilter(e.target.value as typeof filter)}><option value="all">All stock</option><option value="low">Low stock</option><option value="out">Out of stock</option></select></div></div>
-      {list.length ? <div className="table-wrap"><table><thead><tr><th>Product</th><th>Category</th><th>SKU</th><th>Selling price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>{list.map(p => <tr key={p.id}><td><b>{p.name}</b><br/><span className="muted">{p.description}</span></td><td>{p.category}</td><td>{p.sku || '—'}</td><td>{formatSellingPrice(p, money)}</td><td><b className={p.stock <= 0 ? 'danger-text' : p.stock <= p.minStock ? 'warning-text' : ''}>{formatStockQuantity(p)}</b></td><td><span className={`pill ${p.status === 'Active' ? 'paid' : 'pending'}`}>{p.status}</span></td><td><div className="row-actions"><button className="btn small" onClick={() => onEdit(p)}>Edit</button><button className="btn small" onClick={() => onAdjust(p)}>Adjust</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No products found</b>Add a product or change the filters.</div>}
+      {list.length ? <div className="table-wrap"><table><thead><tr><th>Product</th><th>Category</th><th>SKU</th><th>Selling price</th><th>Stock</th><th>Status</th><th>Actions</th></tr></thead><tbody>{list.map(p => <tr key={p.id}><td><b>{p.name}</b><br/><span className="muted">{p.description}</span></td><td>{p.category}</td><td>{p.sku || '—'}</td><td>{formatSellingPrice(p, money)}</td><td><b className={p.stock <= 0 ? 'danger-text' : p.stock <= p.minStock ? 'warning-text' : ''}>{formatStockQuantity(p)}</b></td><td><span className={`pill ${p.status === 'Active' ? 'paid' : 'pending'}`}>{p.status}</span></td><td><div className="row-actions"><button className="btn small" onClick={() => onEdit(p)}>Edit</button><button className="btn small" onClick={() => onAdjust(p)}>Adjust</button><button className="btn small danger" onClick={() => onDelete(p)}><Trash2 size={13}/>Delete</button></div></td></tr>)}</tbody></table></div> : <div className="empty"><b>No products found</b>Add a product or change the filters.</div>}
     </div>
   </>;
 }
@@ -867,11 +929,14 @@ function OrderItemRow({ index, item, products, onChange, onUnitChange, onSelect,
   const availableStock = selectedProduct && units.includes(item.unit as Product['unit'])
     ? stockQuantityInOrderUnit(selectedProduct, selectedProduct.stock, item.unit)
     : item.availableStock;
+  const stockDeduction = selectedProduct && units.includes(item.unit as Product['unit'])
+    ? orderQuantityToStock(selectedProduct, item.quantity, item.unit)
+    : undefined;
   return <div className="order-item">
     <div className="autocomplete"><input value={query} placeholder="Select product…" onFocus={() => setOpen(true)} onChange={e => { setQuery(e.target.value); setOpen(true); setActive(0); onChange({ productId: '', productName: e.target.value }); }} onKeyDown={keyDown}/>{open && query && <div className="suggestions">{matches.length ? matches.map((p,i) => <button type="button" key={p.id} className={i === active ? 'active' : ''} onMouseDown={(e) => { e.preventDefault(); choose(p); }}><b>{p.name}</b><span>{p.category} · {formatSellingPrice(p, money)} · {formatStockQuantity(p)}</span></button>) : <div className="no-match">No matching products</div>}</div>}</div>
-    <input type="number" min="0.001" step="0.001" value={item.quantity} onChange={e => onChange({ quantity: Math.max(0, Number(e.target.value)) })} title="Quantity"/>
+    <label className="order-quantity"><span>Qty</span><input type="number" min="0.001" step="0.001" value={item.quantity} onChange={e => onChange({ quantity: Math.max(0, Number(e.target.value)) })} title="Quantity" aria-label={`Quantity for ${item.productName || 'order item'}`} /></label>
     <select value={item.unit} onChange={e => onUnitChange(e.target.value as Product['unit'])} title="Order unit">{units.map(unit => <option key={unit}>{unit}</option>)}</select>
-    <div className="line-stock"><b>{money(lineTotal)}</b><span className={availableStock <= 0 ? 'danger-text' : ''}>Available: {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(availableStock)} {item.unit}</span><small>Rate: {money(item.unitPrice)} / {item.unit}</small></div>
+    <div className="line-stock"><b>{money(lineTotal)}</b><span className={availableStock <= 0 ? 'danger-text' : ''}>Available: {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(availableStock)} {item.unit}</span><small>Rate: {money(item.unitPrice)} / {item.unit}</small>{stockDeduction !== undefined && selectedProduct && <small>Stock impact: {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(item.quantity)} {item.unit}{selectedProduct.unitWeightGrams && item.unit === getSaleUnit(selectedProduct) ? ` × ${selectedProduct.unitWeightGrams} g` : ''} = {new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 }).format(stockDeduction)} {selectedProduct.unit}</small>}</div>
     <button className="icon-btn danger" onClick={onRemove} aria-label="Remove item"><X size={16}/></button>
   </div>;
 }

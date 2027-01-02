@@ -185,3 +185,20 @@ export async function manualAdjustProduct(product: Product, newStock: number, re
     });
   });
 }
+
+export async function deleteProduct(product: Product) {
+  await db.transaction('rw', db.products, db.orders, async () => {
+    const current = await db.products.get(product.id);
+    if (!current) throw new Error('Product no longer exists.');
+    if (current.stock > 0) {
+      throw new Error('Set product stock to zero before deleting it.');
+    }
+    const activeOrderUsesProduct = (await db.orders.toArray()).some(order =>
+      !order.cancelled && order.items.some(item => item.productId === product.id),
+    );
+    if (activeOrderUsesProduct) {
+      throw new Error('Cancel or delete active orders containing this product before deleting it.');
+    }
+    await db.products.delete(product.id);
+  });
+}
